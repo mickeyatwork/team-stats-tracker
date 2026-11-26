@@ -50,6 +50,7 @@ export default function MatchTrackerView({
   setActiveMatchId,
   allGoalEvents,
   setAllGoalEvents,
+  setAllAttemptEvents,
   returnToTournament,
   setReturnToTournament,
   setActiveTournamentName
@@ -533,6 +534,7 @@ export default function MatchTrackerView({
         const { data, error } = await supabase.from('attempt_events').insert([payload]).select().single();
         if (!error && data) {
           setAttemptEvents((prev) => [...prev, data]);
+          if (setAllAttemptEvents) setAllAttemptEvents((prev) => [...(prev || []), data]);
         }
       } catch (err) {
         console.warn('Could not insert attempt_event:', err);
@@ -564,7 +566,7 @@ export default function MatchTrackerView({
         .order('created_at', { ascending: false })
         .limit(1);
 
-      if (data && data.length > 0) {
+        if (data && data.length > 0) {
         await supabase.from('attempt_events').delete().eq('id', data[0].id);
         setAttemptEvents((prev) => {
           const idx = [...prev].reverse().findIndex((e) => e.id === data[0].id);
@@ -572,6 +574,9 @@ export default function MatchTrackerView({
           const actualIdx = prev.length - 1 - idx;
           return prev.filter((_, i) => i !== actualIdx);
         });
+        if (setAllAttemptEvents) {
+          setAllAttemptEvents((prev) => (prev || []).filter((e) => e.id !== data[0].id));
+        }
       }
     } catch (err) {
       console.warn('Could not delete from attempt_events:', err);
@@ -710,6 +715,7 @@ export default function MatchTrackerView({
         const { data: attemptEvt } = await supabase.from('attempt_events').insert([attemptPayload]).select().single();
         if (attemptEvt) {
           setAttemptEvents((prev) => [...prev, attemptEvt]);
+          if (setAllAttemptEvents) setAllAttemptEvents((prev) => [...(prev || []), attemptEvt]);
         }
       } catch (err) {
         console.warn('Could not insert scored attempt_event:', err);

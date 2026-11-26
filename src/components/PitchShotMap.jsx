@@ -44,7 +44,10 @@ export default function PitchShotMap({
   onChange,
   existingShots = [],
   defaultScope = 'attacking',
-  allowFullScroll = false
+  allowFullScroll = false,
+  readOnly = false,
+  selectedShotId = null,
+  onSelectShot = null
 }) {
   const svgRef = useRef(null);
   const wrapperRef = useRef(null);
@@ -248,6 +251,7 @@ export default function PitchShotMap({
   };
 
   const handlePointerSelect = (e) => {
+    if (readOnly) return;
     if (didGestureRef.current) {
       didGestureRef.current = false;
       return;
@@ -334,11 +338,13 @@ export default function PitchShotMap({
 
       <div className="pitch-coord-row">
         <span className="pitch-coord-readout">
-          {value
-            ? `X ${value.x}% · Y ${value.y}%`
-            : zoom > 1
-              ? 'Tap to mark shot · Drag with 1 finger to pan'
-              : 'Tap pitch to mark shot · Pinch to zoom'}
+          {readOnly
+            ? (onSelectShot ? 'Tap any shot pin for details · Pinch to zoom' : 'Pinch to zoom')
+            : value
+              ? `X ${value.x}% · Y ${value.y}%`
+              : zoom > 1
+                ? 'Tap to mark shot · Drag with 1 finger to pan'
+                : 'Tap pitch to mark shot · Pinch to zoom'}
         </span>
       </div>
 
@@ -462,17 +468,40 @@ export default function PitchShotMap({
             .filter((s) => typeof s.pitch_x === 'number' && typeof s.pitch_y === 'number')
             .map((shot, idx) => {
               const color = RESULT_COLOURS[shot.result] || '#ffffff';
+              const isSelected = selectedShotId !== null && shot.id === selectedShotId;
               return (
-                <circle
+                <g
                   key={shot.id || `shot-${idx}`}
-                  cx={shot.pitch_x}
-                  cy={toSvgY(shot.pitch_y)}
-                  r="1.9"
-                  fill={color}
-                  stroke="#ffffff"
-                  strokeWidth="0.6"
-                  opacity="0.9"
-                />
+                  style={readOnly && onSelectShot ? { cursor: 'pointer' } : undefined}
+                  onClick={
+                    readOnly && onSelectShot
+                      ? (e) => {
+                          e.stopPropagation();
+                          onSelectShot(shot);
+                        }
+                      : undefined
+                  }
+                >
+                  {isSelected && (
+                    <circle
+                      cx={shot.pitch_x}
+                      cy={toSvgY(shot.pitch_y)}
+                      r="3.8"
+                      fill="rgba(255,255,255,0.28)"
+                      stroke="#ffffff"
+                      strokeWidth="0.7"
+                    />
+                  )}
+                  <circle
+                    cx={shot.pitch_x}
+                    cy={toSvgY(shot.pitch_y)}
+                    r={isSelected ? '2.4' : '1.9'}
+                    fill={color}
+                    stroke="#ffffff"
+                    strokeWidth={isSelected ? '0.85' : '0.6'}
+                    opacity="0.92"
+                  />
+                </g>
               );
             })}
 

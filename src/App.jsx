@@ -52,11 +52,13 @@ export default function App() {
   const [squad, setSquad] = useState([]);
   const [matches, setMatches] = useState([]);
   const [goalEvents, setGoalEvents] = useState([]);
+  const [attemptEvents, setAttemptEvents] = useState([]);
 
   // All-Seasons Data State (for "All Time (All Seasons)" analytics view)
   const [allSeasonsSquad, setAllSeasonsSquad] = useState([]);
   const [allSeasonsMatches, setAllSeasonsMatches] = useState([]);
   const [allSeasonsGoalEvents, setAllSeasonsGoalEvents] = useState([]);
+  const [allSeasonsAttemptEvents, setAllSeasonsAttemptEvents] = useState([]);
 
   // Navigation State
   const [currentView, setCurrentView] = useState('matches');
@@ -379,6 +381,13 @@ export default function App() {
         markServerUnreachable(false);
         const { data: statsData } = await supabase.from('match_stats').select('*');
         const { data: eventsData } = await supabase.from('goal_events').select('*');
+        let rawAttemptEvents = [];
+        try {
+          const { data: attemptData, error: attemptErr } = await supabase.from('attempt_events').select('*');
+          if (!attemptErr && Array.isArray(attemptData)) rawAttemptEvents = attemptData;
+        } catch {
+          // attempt_events table may not exist in older deployments
+        }
 
         const enrichMatchesList = (rawMatches) =>
           rawMatches.map((m) => {
@@ -423,7 +432,11 @@ export default function App() {
         const matchesWithStats = mergeOfflineDirtyMatches(enrichMatchesList(scopedMatches), teamInfo.id);
         const resolvedCurrentEvents = resolveEventsForMatches(matchesWithStats);
 
+        const currentMatchIdSet = new Set(matchesWithStats.map((m) => String(m.id)));
+        const currentAttemptEvents = rawAttemptEvents.filter((e) => currentMatchIdSet.has(String(e.match_id)));
+
         setGoalEvents(resolvedCurrentEvents);
+        setAttemptEvents(currentAttemptEvents);
         setMatches(matchesWithStats);
         saveOfflineTeamDataCache(teamInfo.id, { squad: squadData ? squadData.filter((p) => p.team_id === teamInfo.id || (!p.team_id && teamInfo.id === legacyTeamId)) : squad, matches: matchesWithStats });
 
@@ -433,9 +446,12 @@ export default function App() {
         );
         const allMatchesWithStats = mergeOfflineDirtyMatches(enrichMatchesList(allAccessibleRawMatches), null);
         const resolvedAllSeasonsEvents = resolveEventsForMatches(allMatchesWithStats);
+        const allMatchIdSet = new Set(allMatchesWithStats.map((m) => String(m.id)));
+        const allAttemptEvents = rawAttemptEvents.filter((e) => allMatchIdSet.has(String(e.match_id)));
 
         setAllSeasonsMatches(allMatchesWithStats);
         setAllSeasonsGoalEvents(resolvedAllSeasonsEvents);
+        setAllSeasonsAttemptEvents(allAttemptEvents);
       } else {
         // Offline fallback using cached team data + dirty offline queue
         const cached = getOfflineTeamDataCache(teamInfo.id);
@@ -705,9 +721,11 @@ export default function App() {
           onAddNewTeam={handleAddNewTeam}
           setCurrentView={setCurrentView}
           goalEvents={goalEvents}
+          attemptEvents={attemptEvents}
           allSeasonsMatches={allSeasonsMatches}
           allSeasonsSquad={allSeasonsSquad}
           allSeasonsGoalEvents={allSeasonsGoalEvents}
+          allSeasonsAttemptEvents={allSeasonsAttemptEvents}
         />
       );
     }
@@ -742,6 +760,7 @@ export default function App() {
           setActiveMatchId={setActiveMatchId}
           allGoalEvents={goalEvents}
           setAllGoalEvents={setGoalEvents}
+          setAllAttemptEvents={setAttemptEvents}
           returnToTournament={returnToTournament}
           setReturnToTournament={setReturnToTournament}
           setActiveTournamentName={setActiveTournamentName}
@@ -761,6 +780,7 @@ export default function App() {
           setActiveMatchId={setActiveMatchId}
           allGoalEvents={goalEvents}
           setAllGoalEvents={setGoalEvents}
+          setAllAttemptEvents={setAttemptEvents}
           returnToTournament={returnToTournament}
           setReturnToTournament={setReturnToTournament}
           setActiveTournamentName={setActiveTournamentName}
