@@ -2,7 +2,7 @@ import { useState, useMemo, useEffect, Fragment } from 'react';
 import { Target, Award, Shield, Trophy, Activity, Flame, ArrowUpDown, ChevronUp, ChevronDown, Zap, Heart, X, TrendingUp, Crosshair, ShieldCheck, CheckSquare, Filter } from 'lucide-react';
 import TopNav from '../components/TopNav';
 import PitchShotMap from '../components/PitchShotMap';
-import { classifyShotZone, summarizeShots, ZONE_LABELS } from '../utils/shotAnalytics';
+import { calculateShotXG, classifyShotZone, getShotGeometry, summarizeShots, ZONE_LABELS } from '../utils/shotAnalytics';
 import {
   FEATURE_KEYS,
   isFeatureEnabled,
@@ -381,6 +381,9 @@ export default function StatsView({
     });
 
     const filteredMatchIdSet = new Set(filteredMatches.map((m) => String(m.id)));
+    const matchVariantByMatchId = new Map(
+      filteredMatches.map((m) => [String(m.id), m.match_variant || '7-a-side'])
+    );
     const attemptsByPlayer = {};
     activePoolAttemptEvents.forEach((evt) => {
       if (!filteredMatchIdSet.has(String(evt.match_id))) return;
@@ -391,7 +394,7 @@ export default function StatsView({
     });
 
     const playerList = Object.values(playerAgg).map((p) => {
-      const pShotSummary = summarizeShots(attemptsByPlayer[String(p.id)] || []);
+      const pShotSummary = summarizeShots(attemptsByPlayer[String(p.id)] || [], matchVariantByMatchId);
       const gPerGame = p.appearances > 0 ? p.goals / p.appearances : 0;
       const aPerGame = p.appearances > 0 ? p.assists / p.appearances : 0;
       const gaPerGame = p.appearances > 0 ? (p.goals + p.assists) / p.appearances : 0;
@@ -424,7 +427,10 @@ export default function StatsView({
         shotOnTarget: pShotSummary.onTarget,
         shotEventTotal: pShotSummary.total,
         shotInsideBoxPct: pShotSummary.insideBoxPct,
-        shotMappedCount: pShotSummary.mappedCount
+        shotMappedCount: pShotSummary.mappedCount,
+        totalXG: pShotSummary.totalXG,
+        xgPerShot: pShotSummary.xgPerShot,
+        xgDiff: pShotSummary.xgDiff
       };
     });
 
@@ -481,19 +487,30 @@ export default function StatsView({
 
   const { filteredShots, shotSummary } = useMemo(() => {
     const matchIdSet = new Set(filteredMatches.map((m) => String(m.id)));
+    const matchVariantByMatchId = new Map(
+      filteredMatches.map((m) => [String(m.id), m.match_variant || '7-a-side'])
+    );
     const pool = activePoolAttemptEvents.filter((e) => matchIdSet.has(String(e.match_id)));
-    const filtered = pool.filter((evt) => {
-      if (shotFilterPlayer !== 'ALL' && String(evt.player_id) !== String(shotFilterPlayer)) return false;
-      if (shotFilterMatch !== 'ALL' && String(evt.match_id) !== String(shotFilterMatch)) return false;
-      if (shotFilterResult === 'on_target') {
-        return evt.result === 'scored' || evt.result === 'saved';
-      }
-      if (shotFilterResult !== 'ALL' && evt.result !== shotFilterResult) return false;
-      return true;
-    });
+    const filtered = pool
+      .filter((evt) => {
+        if (shotFilterPlayer !== 'ALL' && String(evt.player_id) !== String(shotFilterPlayer)) return false;
+        if (shotFilterMatch !== 'ALL' && String(evt.match_id) !== String(shotFilterMatch)) return false;
+        if (shotFilterResult === 'on_target') {
+          return evt.result === 'scored' || evt.result === 'saved';
+        }
+        if (shotFilterResult !== 'ALL' && evt.result !== shotFilterResult) return false;
+        return true;
+      })
+      .map((evt) => {
+        const variant = matchVariantByMatchId.get(String(evt.match_id)) || '7-a-side';
+        return {
+          ...evt,
+          xg: calculateShotXG(evt.pitch_x, evt.pitch_y, variant)
+        };
+      });
     return {
       filteredShots: filtered,
-      shotSummary: summarizeShots(filtered)
+      shotSummary: summarizeShots(filtered, matchVariantByMatchId)
     };
   }, [filteredMatches, activePoolAttemptEvents, shotFilterPlayer, shotFilterMatch, shotFilterResult]);
 
@@ -576,6 +593,14 @@ export default function StatsView({
         case 'boxPct':
           valA = a.shotInsideBoxPct ?? -1;
           valB = b.shotInsideBoxPct ?? -1;
+          break;
+        case 'xg':
+          valA = a.totalXG ?? -1;
+          valB = b.totalXG ?? -1;
+          break;
+        case 'xgDiff':
+          valA = a.xgDiff ?? -999;
+          valB = b.xgDiff ?? -999;
           break;
         case 'points':
           valA = tableMode === 'per_game' ? a.pointsPerGame : a.performancePoints;
@@ -2165,13 +2190,13 @@ export default function StatsView({
                 }}
                 aria-label="Filter shots by player"
               >
-                <option value="ALL">All Players ({activePoolSquad.length})</option>
+                <option value="ALL">All Players</option>
                 {statsSummary.playerList
                   .filter((p) => p.shotEventTotal > 0 || p.attempts > 0)
                   .sort((a, b) => b.shotEventTotal - a.shotEventTotal || a.name.localeCompare(b.name))
                   .map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.name} ({p.shotEventTotal})
+                      {p.name}
                     </option>
                   ))}
               </select>
@@ -2185,7 +2210,7 @@ export default function StatsView({
                 }}
                 aria-label="Filter shots by outcome"
               >
-                <option value="ALL">All Outcomes</option>
+                <option value="ALL">All Attempts</option>
                 <option value="scored">Goals Only</option>
                 <option value="on_target">On Target (Goals + Saved)</option>
                 <option value="saved">Saved</option>
@@ -2211,7 +2236,7 @@ export default function StatsView({
               </select>
             </div>
 
-            <div className={`shot-analytics-kpis ${shotFilterResult !== 'ALL' ? 'is-three-cols' : ''}`}>
+            <div className={`shot-analytics-kpis ${shotFilterResult === 'ALL' ? 'is-three-cols' : ''}`}>
               <div className="shot-kpi-box">
                 <div className="shot-kpi-label">Shots</div>
                 <div className="shot-kpi-value">{shotSummary.total}</div>
@@ -2220,11 +2245,15 @@ export default function StatsView({
               <div className="shot-kpi-box">
                 <div className="shot-kpi-label">Goals</div>
                 <div className="shot-kpi-value" style={{ color: '#16a34a' }}>{shotSummary.scored}</div>
-                <div className="shot-kpi-sub">{shotSummary.saved} saved · {shotSummary.missed} off · {shotSummary.blocked} blk</div>
+                <div className="shot-kpi-sub" style={{ display: 'flex', flexDirection: 'column', gap: '0.08rem', marginTop: '0.15rem' }}>
+                  <span>{shotSummary.saved} saved</span>
+                  <span>{shotSummary.missed} missed</span>
+                  <span>{shotSummary.blocked} blocked</span>
+                </div>
               </div>
               {shotFilterResult === 'ALL' && (
                 <div className="shot-kpi-box">
-                  <div className="shot-kpi-label">On Target %</div>
+                  <div className="shot-kpi-label">On Target</div>
                   <div className="shot-kpi-value" style={{ color: '#0891b2' }}>
                     {shotSummary.total > 0 ? `${shotSummary.accuracyPct}%` : '—'}
                   </div>
@@ -2240,6 +2269,37 @@ export default function StatsView({
                   {shotSummary.insideBoxCount} in · {shotSummary.outsideBoxCount} out
                 </div>
               </div>
+              <div className="shot-kpi-box">
+                <div className="shot-kpi-label">Expected Goals (xG)</div>
+                <div className="shot-kpi-value" style={{ color: '#7c3aed' }}>
+                  {shotSummary.totalXG !== null ? shotSummary.totalXG.toFixed(2) : '—'}
+                </div>
+                <div className="shot-kpi-sub">
+                  {shotSummary.xgPerShot !== null ? `${shotSummary.xgPerShot.toFixed(2)} xG/shot` : 'Needs mapped shots'}
+                </div>
+              </div>
+              {shotFilterResult === 'ALL' && (
+                <div className="shot-kpi-box">
+                  <div className="shot-kpi-label">G − xG</div>
+                  <div
+                    className="shot-kpi-value"
+                    style={{
+                      color: shotSummary.xgDiff === null
+                        ? 'var(--color-text-main)'
+                        : shotSummary.xgDiff >= 0
+                          ? '#16a34a'
+                          : '#d97706'
+                    }}
+                  >
+                    {shotSummary.xgDiff !== null
+                      ? `${shotSummary.xgDiff >= 0 ? '+' : ''}${shotSummary.xgDiff.toFixed(2)}`
+                      : '—'}
+                  </div>
+                  <div className="shot-kpi-sub">
+                    {shotSummary.mappedScored} goals on {shotSummary.mappedCount} mapped
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="shot-breakdown-panel">
@@ -2302,6 +2362,7 @@ export default function StatsView({
               <PitchShotMap
                 readOnly
                 allowFullScroll
+                scaleByXG
                 defaultScope="attacking"
                 existingShots={filteredShots}
                 selectedShotId={selectedShot?.id ?? null}
@@ -2311,12 +2372,19 @@ export default function StatsView({
                 const shooter = activePoolSquad.find((p) => String(p.id) === String(selectedShot.player_id));
                 const match = filteredMatches.find((m) => String(m.id) === String(selectedShot.match_id));
                 const zoneKey = classifyShotZone(selectedShot.pitch_x, selectedShot.pitch_y);
+                const geom = getShotGeometry(
+                  selectedShot.pitch_x,
+                  selectedShot.pitch_y,
+                  match?.match_variant || '7-a-side'
+                );
                 return (
                   <div className="shot-selected-pill">
                     <div>
                       <strong>{shooter?.name || 'Unknown'}</strong>
                       {' · '}
                       <span style={{ textTransform: 'capitalize', fontWeight: 700 }}>{selectedShot.result}</span>
+                      {typeof selectedShot.xg === 'number' && ` · xG ${selectedShot.xg.toFixed(2)}`}
+                      {geom && ` · ${geom.distanceMeters}m`}
                       {zoneKey && ` · ${ZONE_LABELS[zoneKey]}`}
                       {match && ` · vs ${match.opponent || 'Opponent'}`}
                     </div>
@@ -2471,6 +2539,16 @@ export default function StatsView({
                               Box% {renderSortIndicator('boxPct')}
                             </div>
                           </th>
+                          <th onClick={() => handleSort('xg')} style={{ cursor: 'pointer', textAlign: 'center' }} title="Expected Goals (xG) from mapped shot positions">
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', whiteSpace: 'nowrap' }}>
+                              xG {renderSortIndicator('xg')}
+                            </div>
+                          </th>
+                          <th onClick={() => handleSort('xgDiff')} style={{ cursor: 'pointer', textAlign: 'center' }} title="Goals minus Expected Goals (G - xG) on mapped shots">
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', whiteSpace: 'nowrap' }}>
+                              G−xG {renderSortIndicator('xgDiff')}
+                            </div>
+                          </th>
                         </>
                       )}
                     </>
@@ -2553,6 +2631,16 @@ export default function StatsView({
                               <td style={{ textAlign: 'center', fontWeight: p.shotInsideBoxPct !== null ? 700 : 400 }}>
                                 {p.shotInsideBoxPct !== null ? `${p.shotInsideBoxPct}%` : '-'}
                               </td>
+                              <td style={{ textAlign: 'center', fontWeight: p.totalXG !== null ? 700 : 400, color: p.totalXG !== null ? '#7c3aed' : 'inherit' }}>
+                                {p.totalXG !== null ? p.totalXG.toFixed(2) : '-'}
+                              </td>
+                              <td style={{
+                                textAlign: 'center',
+                                fontWeight: p.xgDiff !== null ? 700 : 400,
+                                color: p.xgDiff === null ? 'inherit' : p.xgDiff >= 0 ? '#16a34a' : '#d97706'
+                              }}>
+                                {p.xgDiff !== null ? `${p.xgDiff >= 0 ? '+' : ''}${p.xgDiff.toFixed(2)}` : '-'}
+                              </td>
                             </>
                           )}
                         </>
@@ -2567,7 +2655,7 @@ export default function StatsView({
                 })}
                 {displayedSquadPlayers.length === 0 && (
                   <tr>
-                    <td colSpan={(teamInfo.hide_positions ? 7 : 8) + (showEfficiencyRating ? 1 : 0) + (showAttempts ? 2 : 0) + (showShotPitchMap ? 2 : 0) + (showDC ? 1 : 0) + (showPerformancePoints ? 1 : 0)} style={{ textAlign: 'center', padding: '1.5rem', color: 'var(--color-text-muted)' }}>
+                    <td colSpan={(teamInfo.hide_positions ? 7 : 8) + (showEfficiencyRating ? 1 : 0) + (showAttempts ? 2 : 0) + (showShotPitchMap ? 4 : 0) + (showDC ? 1 : 0) + (showPerformancePoints ? 1 : 0)} style={{ textAlign: 'center', padding: '1.5rem', color: 'var(--color-text-muted)' }}>
                       {zeroAppsCount > 0
                         ? 'No players with appearances in the selected matches.'
                         : 'No squad stats available yet.'}

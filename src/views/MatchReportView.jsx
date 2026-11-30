@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { Target, Award, Shield, X, Check, ChevronDown, Clock, ArrowUp, ArrowDown, Trash2, Plus, Sparkles, HelpCircle, RotateCcw, Edit2, Crosshair, ShieldCheck, Star } from 'lucide-react';
 import TopNav from '../components/TopNav';
 import ConfirmDialog from '../components/ConfirmDialog';
+import PitchShotMap from '../components/PitchShotMap';
 import { supabase } from '../supabaseClient';
 import {
   computeTimelineWithScores,
@@ -14,6 +15,13 @@ import {
 import { parseTournament } from '../utils/tournamentUtils';
 import { FEATURE_KEYS, isFeatureEnabled, getPerformanceWeights } from '../utils/featureFlags';
 import { getSavedMatchRoles } from '../utils/userPreferences';
+import {
+  calculateShotXG,
+  classifyShotZone,
+  hasShotCoordinates,
+  summarizeShots,
+  ZONE_LABELS
+} from '../utils/shotAnalytics';
 
 export default function MatchReportView({
   activeMatch,
@@ -25,6 +33,8 @@ export default function MatchReportView({
   setActiveMatchId,
   allGoalEvents,
   setAllGoalEvents,
+  allAttemptEvents = [],
+  setAllAttemptEvents,
   returnToTournament,
   setReturnToTournament,
   setActiveTournamentName
@@ -38,6 +48,13 @@ export default function MatchReportView({
     return getLocalTimelineEvents(activeMatch.id);
   });
   const [loadingEvents, setLoadingEvents] = useState(true);
+  const [attemptEvents, setAttemptEvents] = useState(() => {
+    if (!activeMatch?.id || !Array.isArray(allAttemptEvents)) return [];
+    return allAttemptEvents.filter((e) => String(e.match_id) === String(activeMatch.id));
+  });
+  const [shotFilterPlayer, setShotFilterPlayer] = useState('ALL');
+  const [shotFilterResult, setShotFilterResult] = useState('ALL');
+  const [selectedShotId, setSelectedShotId] = useState(null);
   const [autoPopulating, setAutoPopulating] = useState(false);
   const reorderSaveTimerRef = useRef(null);
   
@@ -94,12 +111,37 @@ export default function MatchReportView({
       }
       setLoadingEvents(false);
     };
+    const fetchAttemptEvents = async () => {
+      try {
+        const { data, error } = await supabase
+          .from('attempt_events')
+          .select('*')
+          .eq('match_id', activeMatch.id)
+          .order('created_at', { ascending: true });
+        if (!error && Array.isArray(data)) {
+          setAttemptEvents(data);
+          if (setAllAttemptEvents) {
+            setAllAttemptEvents((prev) => {
+              const others = (prev || []).filter((e) => String(e.match_id) !== String(activeMatch.id));
+              return [...others, ...data];
+            });
+          }
+        }
+      } catch {
+        // attempt_events table may not exist
+      }
+    };
+    setShotFilterPlayer('ALL');
+    setShotFilterResult('ALL');
+    setSelectedShotId(null);
     fetchGoalEvents();
+    fetchAttemptEvents();
   }, [activeMatch?.id]);
 
   if (!activeMatch) return null;
 
   const showAttempts = isFeatureEnabled(teamInfo, FEATURE_KEYS.ATTEMPTS);
+  const showShotPitchMap = showAttempts && isFeatureEnabled(teamInfo, FEATURE_KEYS.SHOT_PITCH_MAP);
   const showDC = isFeatureEnabled(teamInfo, FEATURE_KEYS.DEFENSIVE_CONTRIBUTIONS);
   const showPerformancePoints = isFeatureEnabled(teamInfo, FEATURE_KEYS.PERFORMANCE_POINTS);
   const showPotm = isFeatureEnabled(teamInfo, FEATURE_KEYS.PLAYER_OF_THE_MATCH);
@@ -158,6 +200,63 @@ export default function MatchReportView({
 
   const isWin = activeMatch.team_goals > activeMatch.opponent_goals;
   const isLoss = activeMatch.team_goals < activeMatch.opponent_goals;
+
+  const matchVariant = activeMatch.match_variant || '7-a-side';
+  const enrichedShots = [...attemptEvents]
+    .sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')))
+    .map((evt, idx) => {
+      const shooter = squad.find((p) => String(p.id) === String(evt.player_id));
+      const mapped = hasShotCoordinates(evt);
+      const xg = mapped ? calculateShotXG(evt.pitch_x, evt.pitch_y, matchVariant) : null;
+      const zoneKey = mapped ? classifyShotZone(evt.pitch_x, evt.pitch_y) : null;
+      let timeLabel = '';
+      if (evt.created_at) {
+        const dt = new Date(evt.created_at);
+        if (!Number.isNaN(dt.getTime())) {
+          timeLabel = dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        }
+      }
+      return {
+        ...evt,
+        shotNumber: idx + 1,
+        playerName: shooter ? shooter.name : 'Unknown Player',
+        xg,
+        zoneKey,
+        mapped,
+        timeLabel,
+        match_variant: matchVariant
+      };
+    });
+
+  const shotPlayerCounts = enrichedShots.reduce((acc, s) => {
+    const pid = String(s.player_id || '');
+    if (!pid) return acc;
+    if (!acc[pid]) acc[pid] = { id: s.player_id, name: s.playerName, count: 0 };
+    acc[pid].count += 1;
+    return acc;
+  }, {});
+  const shotPlayersList = Object.values(shotPlayerCounts).sort(
+    (a, b) => b.count - a.count || a.name.localeCompare(b.name)
+  );
+
+  const filteredMatchShots = enrichedShots.filter((s) => {
+    if (shotFilterPlayer !== 'ALL' && String(s.player_id) !== String(shotFilterPlayer)) return false;
+    if (shotFilterResult === 'on_target') {
+      return s.result === 'scored' || s.result === 'saved';
+    }
+    if (shotFilterResult !== 'ALL' && s.result !== shotFilterResult) return false;
+    return true;
+  });
+
+  const matchShotSummary = summarizeShots(filteredMatchShots);
+  const selectedShot = filteredMatchShots.find((s) => s.id === selectedShotId) || null;
+
+  const SHOT_RESULT_META = {
+    scored: { label: 'Goal', icon: '⚽' },
+    saved: { label: 'Saved', icon: '🧤' },
+    missed: { label: 'Missed', icon: '❌' },
+    blocked: { label: 'Blocked', icon: '🛡️' }
+  };
   const resultClass = isWin ? 'score-win' : isLoss ? 'score-loss' : 'score-draw';
 
   const isFinished = activeMatch.status === 'finished';
@@ -974,6 +1073,225 @@ export default function MatchReportView({
             </div>
           )}
         </div>
+
+        {/* Match Shot Map & Chronological Shot Log */}
+        {showShotPitchMap && enrichedShots.length > 0 && (
+          <div className="card mb-4">
+            <div className="flex-between mb-3" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <Crosshair size={18} color="#ea580c" />
+                <div>
+                  <h3 className="title-md" style={{ margin: 0 }}>Match Shot Map</h3>
+                  <span style={{ fontSize: '0.74rem', color: 'var(--color-text-muted)', fontWeight: 600 }}>
+                    {matchShotSummary.mappedCount} of {matchShotSummary.total} shots mapped
+                  </span>
+                </div>
+              </div>
+              {(shotFilterPlayer !== 'ALL' || shotFilterResult !== 'ALL') && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ width: 'auto', padding: '0.3rem 0.65rem', fontSize: '0.75rem' }}
+                  onClick={() => {
+                    setShotFilterPlayer('ALL');
+                    setShotFilterResult('ALL');
+                    setSelectedShotId(null);
+                  }}
+                >
+                  Reset Filters
+                </button>
+              )}
+            </div>
+
+            <div className="match-shot-filters">
+              <select
+                className="input select"
+                value={shotFilterPlayer}
+                onChange={(e) => {
+                  setShotFilterPlayer(e.target.value);
+                  setSelectedShotId(null);
+                }}
+                aria-label="Filter match shots by player"
+              >
+                <option value="ALL">All Players</option>
+                {shotPlayersList.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                className="input select"
+                value={shotFilterResult}
+                onChange={(e) => {
+                  setShotFilterResult(e.target.value);
+                  setSelectedShotId(null);
+                }}
+                aria-label="Filter match shots by outcome"
+              >
+                <option value="ALL">All Attempts</option>
+                <option value="scored">Goals Only</option>
+                <option value="on_target">On Target (Goals + Saved)</option>
+                <option value="saved">Saved</option>
+                <option value="missed">Missed (Off Target)</option>
+                <option value="blocked">Blocked</option>
+              </select>
+            </div>
+
+            <div className={`shot-analytics-kpis ${shotFilterResult === 'ALL' ? 'is-three-cols' : ''}`}>
+              <div className="shot-kpi-box">
+                <div className="shot-kpi-label">Shots</div>
+                <div className="shot-kpi-value">{matchShotSummary.total}</div>
+                <div className="shot-kpi-sub">{matchShotSummary.mappedCount} mapped</div>
+              </div>
+              <div className="shot-kpi-box">
+                <div className="shot-kpi-label">Goals</div>
+                <div className="shot-kpi-value" style={{ color: '#16a34a' }}>{matchShotSummary.scored}</div>
+                <div className="shot-kpi-sub" style={{ display: 'flex', flexDirection: 'column', gap: '0.08rem', marginTop: '0.15rem' }}>
+                  <span>{matchShotSummary.saved} saved</span>
+                  <span>{matchShotSummary.missed} missed</span>
+                  <span>{matchShotSummary.blocked} blocked</span>
+                </div>
+              </div>
+              {shotFilterResult === 'ALL' && (
+                <div className="shot-kpi-box">
+                  <div className="shot-kpi-label">On Target %</div>
+                  <div className="shot-kpi-value" style={{ color: '#0891b2' }}>
+                    {matchShotSummary.total > 0 ? `${matchShotSummary.accuracyPct}%` : '—'}
+                  </div>
+                  <div className="shot-kpi-sub">{matchShotSummary.onTarget} on target</div>
+                </div>
+              )}
+              <div className="shot-kpi-box">
+                <div className="shot-kpi-label">Inside Box %</div>
+                <div className="shot-kpi-value" style={{ color: '#ea580c' }}>
+                  {matchShotSummary.insideBoxPct !== null ? `${matchShotSummary.insideBoxPct}%` : '—'}
+                </div>
+                <div className="shot-kpi-sub">
+                  {matchShotSummary.insideBoxCount} in · {matchShotSummary.outsideBoxCount} out
+                </div>
+              </div>
+              <div className="shot-kpi-box">
+                <div className="shot-kpi-label">Expected Goals (xG)</div>
+                <div className="shot-kpi-value" style={{ color: '#7c3aed' }}>
+                  {matchShotSummary.totalXG !== null ? matchShotSummary.totalXG.toFixed(2) : '—'}
+                </div>
+                <div className="shot-kpi-sub">
+                  {matchShotSummary.xgPerShot !== null ? `${matchShotSummary.xgPerShot.toFixed(2)} xG/shot` : 'Needs mapped shots'}
+                </div>
+              </div>
+              {shotFilterResult === 'ALL' && (
+                <div className="shot-kpi-box">
+                  <div className="shot-kpi-label">G − xG</div>
+                  <div
+                    className="shot-kpi-value"
+                    style={{
+                      color: matchShotSummary.xgDiff === null
+                        ? 'var(--color-text-main)'
+                        : matchShotSummary.xgDiff >= 0
+                          ? '#16a34a'
+                          : '#d97706'
+                    }}
+                  >
+                    {matchShotSummary.xgDiff !== null
+                      ? `${matchShotSummary.xgDiff >= 0 ? '+' : ''}${matchShotSummary.xgDiff.toFixed(2)}`
+                      : '—'}
+                  </div>
+                  <div className="shot-kpi-sub">
+                    {matchShotSummary.mappedScored} goals on {matchShotSummary.mappedCount} mapped
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {matchShotSummary.mappedCount > 0 && (
+              <div className="shot-pitch-section">
+                <PitchShotMap
+                  readOnly
+                  allowFullScroll
+                  scaleByXG
+                  defaultScope="attacking"
+                  existingShots={filteredMatchShots}
+                  selectedShotId={selectedShot?.id ?? null}
+                  onSelectShot={(s) => setSelectedShotId((prev) => (prev === s.id ? null : s.id))}
+                />
+              </div>
+            )}
+
+            {selectedShot && (
+              <div className="shot-selected-pill">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                  <span className="match-shot-num">#{selectedShot.shotNumber}</span>
+                  <strong>{selectedShot.playerName}</strong>
+                  <span className={`match-shot-badge ${selectedShot.result}`}>
+                    {SHOT_RESULT_META[selectedShot.result]?.icon} {SHOT_RESULT_META[selectedShot.result]?.label || selectedShot.result}
+                  </span>
+                  {selectedShot.zoneKey && <span>· {ZONE_LABELS[selectedShot.zoneKey]}</span>}
+                  {typeof selectedShot.xg === 'number' && <span>· xG {selectedShot.xg.toFixed(2)}</span>}
+                  {selectedShot.timeLabel && <span style={{ color: 'var(--color-text-muted)' }}>· {selectedShot.timeLabel}</span>}
+                </div>
+                <button
+                  type="button"
+                  className="btn-icon"
+                  onClick={() => setSelectedShotId(null)}
+                  aria-label="Clear selected shot"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            )}
+
+            <div className="match-shot-log-header">
+              <span className="shot-kpi-label">Shot Log (Chronological)</span>
+              <span style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', fontWeight: 600 }}>
+                {filteredMatchShots.length} {filteredMatchShots.length === 1 ? 'shot' : 'shots'}
+              </span>
+            </div>
+
+            {filteredMatchShots.length === 0 ? (
+              <div className="dynamics-stat-empty" style={{ textAlign: 'center', padding: '1rem' }}>
+                No shots match the selected filters.
+              </div>
+            ) : (
+              <div className="match-shot-list">
+                {filteredMatchShots.map((shot) => {
+                  const isSelected = selectedShot?.id === shot.id;
+                  const meta = SHOT_RESULT_META[shot.result] || { label: shot.result, icon: '🎯' };
+                  return (
+                    <button
+                      key={shot.id || shot.shotNumber}
+                      type="button"
+                      className={`match-shot-row ${isSelected ? 'selected' : ''}`}
+                      onClick={() => setSelectedShotId((prev) => (prev === shot.id ? null : shot.id))}
+                    >
+                      <span className="match-shot-num">#{shot.shotNumber}</span>
+                      <span className={`match-shot-badge ${shot.result}`}>
+                        {meta.icon} {meta.label}
+                      </span>
+                      <div className="match-shot-main">
+                        <span className="match-shot-player">{shot.playerName}</span>
+                        <span className="match-shot-meta">
+                          {shot.mapped ? (
+                            <>
+                              {shot.zoneKey ? ZONE_LABELS[shot.zoneKey] : 'Mapped'}
+                              {typeof shot.xg === 'number' ? ` · xG ${shot.xg.toFixed(2)}` : ''}
+                            </>
+                          ) : (
+                            'No location recorded'
+                          )}
+                        </span>
+                      </div>
+                      {shot.timeLabel && (
+                        <span className="match-shot-time">{shot.timeLabel}</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Player stats table */}
         <div className="card">

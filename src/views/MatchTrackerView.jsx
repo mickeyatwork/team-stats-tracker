@@ -12,6 +12,7 @@ import {
 } from '../utils/timelineUtils';
 import { parseTournament, getTournamentAvailablePlayers } from '../utils/tournamentUtils';
 import { FEATURE_KEYS, isFeatureEnabled, getDCHistoryMatches } from '../utils/featureFlags';
+import { summarizeShots } from '../utils/shotAnalytics';
 import {
   DEFAULT_COLUMN_ORDER,
   getTrackerColumnOrder,
@@ -3464,13 +3465,22 @@ export default function MatchTrackerView({
                   )}
 
                   {/* 3. Shot Pitch Map Section */}
-                  {showShotPitchMap && (
+                  {showShotPitchMap && (() => {
+                    const liveShotSummary = summarizeShots(
+                      _attemptEvents.map((e) => ({ ...e, match_variant: activeMatch.match_variant || '7-a-side' }))
+                    );
+                    return (
                     <section className="unified-section unified-shot-section">
                       <div className="unified-section-header">
                         <div className="unified-section-title">
                           <Crosshair size={16} style={{ color: '#ea580c' }} />
                           <span>Shot Tracker</span>
                           <span className="unified-section-badge shot">{totalAttempts}</span>
+                          {liveShotSummary.totalXG !== null && (
+                            <span className="unified-section-badge" style={{ background: 'rgba(124, 58, 237, 0.14)', color: '#7c3aed' }}>
+                              xG {liveShotSummary.totalXG.toFixed(2)}
+                            </span>
+                          )}
                         </div>
                         {unifiedShotDraft && (
                           <button
@@ -3604,7 +3614,8 @@ export default function MatchTrackerView({
                         )}
                       </div>
                     </section>
-                  )}
+                    );
+                  })()}
                 </div>
               </div>
             </div>

@@ -760,6 +760,7 @@ export default function App() {
           setActiveMatchId={setActiveMatchId}
           allGoalEvents={goalEvents}
           setAllGoalEvents={setGoalEvents}
+          allAttemptEvents={attemptEvents}
           setAllAttemptEvents={setAttemptEvents}
           returnToTournament={returnToTournament}
           setReturnToTournament={setReturnToTournament}
@@ -780,6 +781,7 @@ export default function App() {
           setActiveMatchId={setActiveMatchId}
           allGoalEvents={goalEvents}
           setAllGoalEvents={setGoalEvents}
+          allAttemptEvents={attemptEvents}
           setAllAttemptEvents={setAttemptEvents}
           returnToTournament={returnToTournament}
           setReturnToTournament={setReturnToTournament}

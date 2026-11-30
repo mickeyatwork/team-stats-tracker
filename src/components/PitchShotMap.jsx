@@ -47,7 +47,8 @@ export default function PitchShotMap({
   allowFullScroll = false,
   readOnly = false,
   selectedShotId = null,
-  onSelectShot = null
+  onSelectShot = null,
+  scaleByXG = false
 }) {
   const svgRef = useRef(null);
   const wrapperRef = useRef(null);
@@ -469,6 +470,10 @@ export default function PitchShotMap({
             .map((shot, idx) => {
               const color = RESULT_COLOURS[shot.result] || '#ffffff';
               const isSelected = selectedShotId !== null && shot.id === selectedShotId;
+              const baseRadius = scaleByXG && typeof shot.xg === 'number'
+                ? 1.45 + Math.min(shot.xg, 0.7) * 2.1
+                : 1.9;
+              const pinRadius = isSelected ? baseRadius + 0.5 : baseRadius;
               return (
                 <g
                   key={shot.id || `shot-${idx}`}
@@ -486,7 +491,7 @@ export default function PitchShotMap({
                     <circle
                       cx={shot.pitch_x}
                       cy={toSvgY(shot.pitch_y)}
-                      r="3.8"
+                      r={pinRadius + 1.4}
                       fill="rgba(255,255,255,0.28)"
                       stroke="#ffffff"
                       strokeWidth="0.7"
@@ -495,7 +500,7 @@ export default function PitchShotMap({
                   <circle
                     cx={shot.pitch_x}
                     cy={toSvgY(shot.pitch_y)}
-                    r={isSelected ? '2.4' : '1.9'}
+                    r={pinRadius}
                     fill={color}
                     stroke="#ffffff"
                     strokeWidth={isSelected ? '0.85' : '0.6'}
