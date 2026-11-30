@@ -20,7 +20,10 @@ import {
   AlertCircle,
   CheckCircle2,
   Upload,
-  ShieldCheck
+  ShieldCheck,
+  Smartphone,
+  Download,
+  Share
 } from 'lucide-react';
 import TopNav from '../components/TopNav';
 import UserManagementTab from '../components/UserManagementTab';
@@ -48,6 +51,7 @@ import {
   getDCHistoryMatches
 } from '../utils/featureFlags';
 import { THEME_CONFIGS, getSavedTheme, applyTheme } from '../utils/themePreferences';
+import { usePwaInstall } from '../utils/pwaInstall';
 import {
   isDevAdmin,
   hasAdminPrivileges,
@@ -187,6 +191,7 @@ export default function SettingsView({
 
   // Theme selection state
   const [activeTheme, setActiveTheme] = useState(() => currentTheme || getSavedTheme());
+  const { canPromptInstall, isInstalled, isIos, triggerInstall } = usePwaInstall();
 
   useEffect(() => {
     if (currentTheme) {
@@ -1095,6 +1100,47 @@ export default function SettingsView({
                   {passwordStatus.loading ? 'Updating...' : 'Update Password'}
                 </button>
               </form>
+            </div>
+
+            {/* Install App (Add to Home Screen) */}
+            <div className="card mb-4">
+              <div className="flex-between mb-2" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
+                <h2 className="title-md flex-row gap-2" style={{ margin: 0 }}>
+                  <Smartphone size={18} color="var(--color-primary)" /> Install App on Your Phone
+                </h2>
+                {isInstalled && (
+                    <span className="badge badge-blue" style={{ fontSize: '0.72rem' }}>
+                    <Check size={12} /> Installed
+                  </span>
+                )}
+              </div>
+              {isInstalled ? (
+                  <p style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)', margin: 0 }}>
+                    Team Stats Tracker is running as an installed app with portrait lock and fullscreen matchday mode enabled.
+                  </p>
+              ) : canPromptInstall ? (
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
+                    <p style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)', margin: 0, flex: '1 1 220px' }}>
+                      Add Team Stats Tracker to your Home Screen for fullscreen matchday tracking, portrait orientation lock, and faster offline loading.
+                    </p>
+                    <button
+                        type="button"
+                        className="btn btn-primary"
+                        style={{ width: 'auto', padding: '0.5rem 1rem', fontSize: '0.84rem' }}
+                        onClick={triggerInstall}
+                    >
+                      <Download size={15} /> Add to Home Screen
+                    </button>
+                  </div>
+              ) : isIos ? (
+                  <p style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)', margin: 0, lineHeight: 1.5 }}>
+                    On iPhone/iPad: tap the <Share size={13} style={{ display: 'inline', verticalAlign: '-2px' }} /> <strong>Share</strong> button in Safari, then choose <strong>Add to Home Screen</strong> for fullscreen mode and portrait lock.
+                  </p>
+              ) : (
+                  <p style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)', margin: 0, lineHeight: 1.5 }}>
+                    To install on your phone, open your browser menu (<strong>⋮</strong> in Chrome or <strong>Share</strong> in Safari) and tap <strong>Add to Home Screen</strong> / <strong>Install app</strong>.
+                  </p>
+              )}
             </div>
 
             {/* Account Session & Sign Out */}
