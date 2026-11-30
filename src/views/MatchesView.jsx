@@ -1,5 +1,5 @@
 import { useState, useMemo } from 'react';
-import { Plus, Play, Trophy, ListOrdered, Edit2, Trash2, X, Check, ChevronRight, Eye, Calendar, Upload, Link2, RefreshCw } from 'lucide-react';
+import { Plus, Play, Trophy, ListOrdered, Edit2, Trash2, X, Check, ChevronRight, Eye, Calendar, Upload, Link2, RefreshCw, Download, Share } from 'lucide-react';
 import TopNav from '../components/TopNav';
 import FixtureImportModal from '../components/FixtureImportModal';
 import ConfirmDialog from '../components/ConfirmDialog';
@@ -11,6 +11,7 @@ import { getDefaultSquadSelection, isPlayerDefaultOff } from '../utils/playerPre
 import { queueOfflineMatchSnapshot, isOfflineId, markServerUnreachable } from '../utils/offlineSync';
 import { getFixtureCountdownBadge, findMatchingTrackedMatch } from '../utils/fixtureUtils';
 import { computeSeasonTimeframeFromMatches } from '../utils/seasonUtils';
+import { usePwaInstall } from '../utils/pwaInstall';
 
 export default function MatchesView({
   matches,
@@ -30,6 +31,7 @@ export default function MatchesView({
   onOpenTournament
 }) {
   const [activeTab, setActiveTab] = useState('matches'); // 'matches' | 'fixtures' | 'tournaments'
+  const { canPromptInstall, isInstalled, isIos, triggerInstall, isBannerDismissed, dismissBanner } = usePwaInstall();
 
   // Regular match creation state
   const [showNewMatchCard, setShowNewMatchCard] = useState(false);
@@ -527,6 +529,45 @@ export default function MatchesView({
       />
 
       <div className="view-container">
+        {/* Dismissible Install App Banner (Android native prompt or iOS Safari guide) */}
+        {!isInstalled && !isBannerDismissed && (canPromptInstall || isIos) && (
+          <div className="pwa-install-banner">
+            <div className="pwa-install-banner-text">
+              <strong>Add to Home Screen</strong>
+              <span>
+                {canPromptInstall
+                  ? 'Install for fullscreen matchday mode & portrait lock.'
+                  : (
+                    <>
+                      Tap <Share size={12} style={{ display: 'inline', verticalAlign: '-1px' }} /> <strong>Share</strong> then <strong>Add to Home Screen</strong>.
+                    </>
+                  )}
+              </span>
+            </div>
+            <div className="pwa-install-banner-actions">
+              {canPromptInstall && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ width: 'auto', padding: '0.38rem 0.75rem', fontSize: '0.78rem' }}
+                  onClick={triggerInstall}
+                >
+                  <Download size={13} /> Install
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn-icon"
+                onClick={dismissBanner}
+                aria-label="Dismiss install banner"
+                title="Dismiss"
+              >
+                <X size={16} />
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Segmented Top Toggle: Regular Matches vs Fixtures vs Tournaments */}
         <div className="matches-tab-bar">
           <button

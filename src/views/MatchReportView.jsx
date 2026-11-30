@@ -13,7 +13,8 @@ import {
 } from '../utils/timelineUtils';
 import { parseTournament } from '../utils/tournamentUtils';
 import { FEATURE_KEYS, isFeatureEnabled, getPerformanceWeights } from '../utils/featureFlags';
-import { getSavedMatchRoles } from '../utils/userPreferences';
+import { getSavedMatchRoles, saveMatchRoleSelection } from '../utils/userPreferences';
+import { queueOfflineMatchSnapshot, isOfflineId, markServerUnreachable } from '../utils/offlineSync';
 
 export default function MatchReportView({
   activeMatch,
@@ -56,6 +57,7 @@ export default function MatchReportView({
 
   // In-app Warning & Confirmation Dialog State
   const [dialogConfig, setDialogConfig] = useState(null);
+  const [showPotmDialog, setShowPotmDialog] = useState(false);
 
   const showConfirmDialog = ({ title, message, type = 'warning', confirmText = 'Confirm', onConfirm }) => {
     setDialogConfig({
@@ -78,6 +80,62 @@ export default function MatchReportView({
     setMatches((prev) => prev.map((m) => (m.id === activeMatch.id ? { ...m, status: 'active' } : m)));
     await supabase.from('matches').update({ status: 'active' }).eq('id', activeMatch.id);
     setCurrentView('match_tracker');
+  };
+
+  const togglePotm = async (playerId) => {
+    if (!activeMatch?.id) return;
+    const matchId = activeMatch.id;
+    const roles = getSavedMatchRoles(matchId);
+    const pStat = activeMatch.stats?.[playerId] || {};
+    const currentIsPotm = pStat.is_potm ?? roles.potm.includes(playerId);
+    const newVal = !currentIsPotm;
+
+    const updatedStats = {
+      ...activeMatch.stats,
+      [playerId]: {
+        ...pStat,
+        is_potm: newVal
+      }
+    };
+    const updatedMatch = { ...activeMatch, stats: updatedStats };
+
+    if (setMatches) {
+      setMatches((prev) => prev.map((m) => (m.id === matchId ? updatedMatch : m)));
+    }
+
+    const nextPotm = Object.keys(updatedStats).filter(
+      (pid) => updatedStats[pid]?.is_potm ?? (pid !== playerId && roles.potm.includes(pid))
+    );
+    saveMatchRoleSelection(matchId, 'potm', nextPotm);
+
+    if (isOfflineId(matchId) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      queueOfflineMatchSnapshot(updatedMatch, { goalEvents });
+      return;
+    }
+
+    const payload = {
+      match_id: matchId,
+      player_id: playerId,
+      goals: pStat.goals || 0,
+      assists: pStat.assists || 0,
+      saves: pStat.saves || 0,
+      is_goalkeeper: pStat.is_goalkeeper || false,
+      attempts: pStat.attempts || 0,
+      defensive_contributions: pStat.defensive_contributions || 0,
+      is_captain: pStat.is_captain ?? roles.captains.includes(playerId),
+      is_potm: newVal
+    };
+
+    try {
+      const { error } = await supabase.from('match_stats').upsert(payload, { onConflict: 'match_id,player_id' });
+      if (error && !(error.message?.includes('column') || error.code === '42703' || error.code === 'PGRST204')) {
+        markServerUnreachable(true);
+        queueOfflineMatchSnapshot(updatedMatch, { goalEvents });
+      }
+    } catch {
+      markServerUnreachable(true);
+      queueOfflineMatchSnapshot(updatedMatch, { goalEvents });
+    }
   };
 
   useEffect(() => {
@@ -671,7 +729,28 @@ export default function MatchReportView({
             })}
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'center', marginTop: '1rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap', marginTop: '1rem' }}>
+            {showPotm && playersInMatch.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowPotmDialog(true)}
+                className="btn btn-secondary"
+                style={{
+                  width: 'auto',
+                  padding: '0.45rem 1rem',
+                  fontSize: '0.825rem',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.4rem',
+                  borderColor: 'rgba(217, 119, 6, 0.5)',
+                  background: 'rgba(217, 119, 6, 0.1)',
+                  color: '#b45309'
+                }}
+              >
+                <Star size={14} fill={potmPlayers.length > 0 ? 'currentColor' : 'none'} />
+                {potmPlayers.length > 0 ? 'Edit Player of the Match' : 'Add Player of the Match'}
+              </button>
+            )}
             <button
               onClick={handleReopenTracker}
               className="btn btn-secondary"
@@ -982,21 +1061,29 @@ export default function MatchReportView({
               Player Performances
             </h3>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-              {showPotm && potmPlayers.length > 0 && (
-                <div style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '0.35rem',
-                  padding: '0.25rem 0.65rem',
-                  borderRadius: '999px',
-                  background: 'rgba(217, 119, 6, 0.12)',
-                  border: '1px solid #d97706',
-                  color: '#b45309',
-                  fontSize: '0.75rem',
-                  fontWeight: 700
-                }}>
-                  <Star size={13} fill="currentColor" /> Player of the Match: {potmPlayers.map((p) => p.name).join(', ')}
-                </div>
+              {showPotm && playersInMatch.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowPotmDialog(true)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.35rem',
+                    padding: '0.25rem 0.65rem',
+                    borderRadius: '999px',
+                    background: 'rgba(217, 119, 6, 0.12)',
+                    border: '1px solid #d97706',
+                    color: '#b45309',
+                    fontSize: '0.75rem',
+                    fontWeight: 700,
+                    cursor: 'pointer'
+                  }}
+                >
+                  <Star size={13} fill={potmPlayers.length > 0 ? 'currentColor' : 'none'} />
+                  {potmPlayers.length > 0
+                    ? `Player of the Match: ${potmPlayers.map((p) => p.name).join(', ')}`
+                    : 'Set Player of the Match'}
+                </button>
               )}
               {mostInfluentialPlayer && (
                 <div style={{
@@ -1248,6 +1335,106 @@ export default function MatchReportView({
                 Add Goal
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Player of the Match Modal */}
+      {showPotm && showPotmDialog && (
+        <div className="modal-overlay" onClick={() => setShowPotmDialog(false)}>
+          <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '440px' }}>
+            <div className="flex-between mb-3">
+              <h3 className="title-md" style={{ marginBottom: 0 }}>Player of the Match</h3>
+              <button onClick={() => setShowPotmDialog(false)} className="btn-icon" aria-label="Close">
+                <X size={20} />
+              </button>
+            </div>
+
+            <p style={{ fontSize: '0.85rem', color: 'var(--color-text-muted)', marginBottom: '1rem' }}>
+              Select the standout Player of the Match.
+            </p>
+
+            <div style={{ maxHeight: '55vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.4rem', paddingRight: '0.2rem' }}>
+              {playersInMatch.map((player) => {
+                const isPotm = !!player.is_potm;
+                return (
+                  <div
+                    key={player.id}
+                    onClick={() => togglePotm(player.id)}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '0.7rem 0.85rem',
+                      cursor: 'pointer',
+                      background: isPotm ? 'rgba(217, 119, 6, 0.12)' : 'var(--color-bg-card)',
+                      border: `1.5px solid ${isPotm ? '#d97706' : 'var(--color-border-light)'}`,
+                      borderRadius: 'var(--radius-xl)',
+                      transition: 'all 0.15s ease'
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', minWidth: 0 }}>
+                      <div
+                        className="avatar"
+                        style={{
+                          background: isPotm ? '#d97706' : 'var(--color-border-light)',
+                          color: isPotm ? '#ffffff' : 'var(--color-text-muted)',
+                          width: '2.2rem',
+                          height: '2.2rem',
+                          fontWeight: 700,
+                          fontSize: '0.85rem'
+                        }}
+                      >
+                        {isPotm ? <Star size={14} fill="currentColor" /> : player.name.charAt(0).toUpperCase()}
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 700, fontSize: '0.9rem', color: isPotm ? '#b45309' : 'var(--color-text-main)' }}>
+                          {player.name}
+                        </div>
+                        {!teamInfo.hide_positions && player.position && (
+                          <div style={{ fontSize: '0.7rem', color: 'var(--color-text-muted)', textTransform: 'uppercase', fontWeight: 600 }}>
+                            {player.position}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div>
+                      {isPotm ? (
+                        <span style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '0.25rem',
+                          fontSize: '0.75rem',
+                          fontWeight: 700,
+                          color: '#ffffff',
+                          backgroundColor: '#d97706',
+                          padding: '0.25rem 0.6rem',
+                          borderRadius: 'var(--radius-full)'
+                        }}>
+                          <Check size={13} /> POTM
+                        </span>
+                      ) : (
+                        <span style={{
+                          fontSize: '0.75rem',
+                          fontWeight: 600,
+                          color: 'var(--color-text-light)',
+                          padding: '0.25rem 0.6rem',
+                          borderRadius: 'var(--radius-full)',
+                          border: '1px solid var(--color-border)'
+                        }}>
+                          Select
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <button onClick={() => setShowPotmDialog(false)} className="btn btn-primary mt-4" style={{ width: '100%' }}>
+              Done
+            </button>
           </div>
         </div>
       )}
