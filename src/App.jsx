@@ -480,7 +480,14 @@ export default function App() {
                 is_potm: s.is_potm ?? savedRoles.potm.includes(s.player_id)
               };
             });
-            return { ...m, stats: statsMap };
+            let localLocked = false;
+            try {
+              localLocked = localStorage.getItem(`match_locked_${m.id}`) === 'true';
+            } catch {
+              // ignore storage errors
+            }
+            const is_locked = typeof m.is_locked === 'boolean' ? m.is_locked : localLocked;
+            return { ...m, is_locked, stats: statsMap };
           });
 
         const rawEvents = eventsData || [];

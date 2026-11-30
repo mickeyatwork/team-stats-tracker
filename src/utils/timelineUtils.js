@@ -2,6 +2,85 @@
  * Helper utilities for managing match goal events, chronological order, and running scores.
  */
 
+export const MATCH_PERIODS = ['1H', '2H', 'ET1', 'ET2'];
+
+export const PERIOD_LABELS = {
+  '1H': '1st Half',
+  '2H': '2nd Half',
+  ET1: 'ET 1st Half',
+  ET2: 'ET 2nd Half'
+};
+
+export const PERIOD_SHORT_LABELS = {
+  '1H': '1H',
+  '2H': '2H',
+  ET1: 'ET1',
+  ET2: 'ET2'
+};
+
+export function isCupOrTournamentMatch(match) {
+  return match?.competition === 'Cup' || match?.competition === 'Tournament';
+}
+
+const PERIOD_RANK = { '1H': 1, '2H': 2, ET1: 3, ET2: 4 };
+
+/**
+ * Interleaves period break dividers (Half-Time, End of Normal Time, ET Half-Time)
+ * into a computed timeline. If no goal has a period beyond '1H' (e.g. user never
+ * switched to 2nd Half or legacy match), returns goal items with no dividers.
+ */
+export function buildTimelineDisplayItems(timeline = []) {
+  const hasSecondHalfOrBeyond = timeline.some(
+    (g) => g.period && g.period !== '1H' && PERIOD_RANK[g.period] >= 2
+  );
+
+  if (!hasSecondHalfOrBeyond) {
+    return timeline.map((goal, idx) => ({ type: 'goal', goal, idx }));
+  }
+
+  const items = [];
+  let prevPeriod = null;
+  let lastTeamScore = 0;
+  let lastOppScore = 0;
+
+  timeline.forEach((goal, idx) => {
+    const curPeriod = goal.period || '1H';
+    if (prevPeriod && curPeriod !== prevPeriod) {
+      let label = PERIOD_LABELS[curPeriod] || curPeriod;
+      if (prevPeriod === '1H' && curPeriod === '2H') {
+        label = `Half-Time · HT ${lastTeamScore} - ${lastOppScore}`;
+      } else if ((prevPeriod === '1H' || prevPeriod === '2H') && (curPeriod === 'ET1' || curPeriod === 'ET2')) {
+        label = `End of Normal Time · ${lastTeamScore} - ${lastOppScore}`;
+      } else if (prevPeriod === 'ET1' && curPeriod === 'ET2') {
+        label = `ET Half-Time · ${lastTeamScore} - ${lastOppScore}`;
+      }
+      items.push({
+        type: 'divider',
+        key: `divider-${prevPeriod}-${curPeriod}-${idx}`,
+        label
+      });
+    } else if (!prevPeriod && curPeriod !== '1H') {
+      // First goal of the match happened in 2H or ET (0-0 at HT)
+      const label =
+        curPeriod === '2H'
+          ? 'Half-Time · HT 0 - 0'
+          : `End of Normal Time · 0 - 0`;
+      items.push({
+        type: 'divider',
+        key: `divider-start-${curPeriod}-${idx}`,
+        label
+      });
+    }
+
+    items.push({ type: 'goal', goal, idx });
+    prevPeriod = curPeriod;
+    lastTeamScore = goal.teamScoreAfter ?? lastTeamScore;
+    lastOppScore = goal.oppScoreAfter ?? lastOppScore;
+  });
+
+  return items;
+}
+
 const LOCAL_TIMELINE_PREFIX = 'match_timeline_events_';
 
 export function getLocalTimelineEvents(matchId) {

@@ -4,7 +4,11 @@ import TopNav from '../components/TopNav';
 import PitchShotMap from '../components/PitchShotMap';
 import { supabase } from '../supabaseClient';
 import {
+  buildTimelineDisplayItems,
   computeTimelineWithScores,
+  isCupOrTournamentMatch,
+  PERIOD_LABELS,
+  PERIOD_SHORT_LABELS,
   reorderTimelineEvents,
   resolveMatchTimelineEvents,
   getLocalTimelineEvents,
@@ -84,6 +88,28 @@ export default function MatchTrackerView({
   });
   const wakeLockRef = useRef(null);
   const wakeLockSupported = typeof navigator !== 'undefined' && 'wakeLock' in navigator;
+  const [matchPeriod, setMatchPeriod] = useState(() => {
+    if (!activeMatch?.id) return '1H';
+    try {
+      return localStorage.getItem(`match_period_${activeMatch.id}`) || '1H';
+    } catch {
+      return '1H';
+    }
+  });
+  const [showExtraTimePeriods, setShowExtraTimePeriods] = useState(() => {
+    if (!activeMatch?.id) return false;
+    try {
+      const saved = localStorage.getItem(`match_period_${activeMatch.id}`);
+      return saved === 'ET1' || saved === 'ET2';
+    } catch {
+      return false;
+    }
+  });
+  const [showPeriodEditorModal, setShowPeriodEditorModal] = useState(false);
+  const [showShootoutModal, setShowShootoutModal] = useState(false);
+  const [shootoutEvents, setShootoutEvents] = useState([]);
+  const [shootoutSide, setShootoutSide] = useState('team'); // 'team' | 'opponent'
+  const [shootoutPlayerId, setShootoutPlayerId] = useState(null);
   const [onPitchPlayerIds, setOnPitchPlayerIds] = useState(() => {
     if (!activeMatch?.id) return null;
     try {
@@ -265,6 +291,7 @@ export default function MatchTrackerView({
         match_id: matchId,
         scorer_id: isTeam ? 'UNASSIGNED' : 'OPPONENT',
         assister_id: null,
+        period: matchPeriod,
         created_at: new Date().toISOString()
       };
       let savedEvt = { ...newEvent, id: `local-${matchId}-${Date.now()}` };
@@ -541,6 +568,7 @@ export default function MatchTrackerView({
           match_id: activeMatch.id,
           player_id: playerId,
           result: result,
+          period: matchPeriod,
           created_at: new Date().toISOString()
         };
         if (location) {
@@ -825,6 +853,7 @@ export default function MatchTrackerView({
         match_id: activeMatch.id,
         scorer_id: newPlayerId,
         assister_id: effectiveNewAssister,
+        period: original.period || matchPeriod,
         created_at: original.created_at || new Date().toISOString()
       };
       let insertedEvt = { ...evtPayload, id: `local-${activeMatch.id}-${Date.now()}` };
@@ -1041,6 +1070,7 @@ export default function MatchTrackerView({
       match_id: activeMatch.id,
       scorer_id: scorerId,
       assister_id: assisterId,
+      period: matchPeriod,
       created_at: new Date().toISOString()
     };
     let resolvedEvt = { ...evtPayload, id: `local-${activeMatch.id}-${Date.now()}` };
@@ -1069,6 +1099,7 @@ export default function MatchTrackerView({
           match_id: activeMatch.id,
           player_id: scorerId,
           result: 'scored',
+          period: matchPeriod,
           created_at: new Date().toISOString()
         };
         if (shotLoc) {
@@ -1815,15 +1846,154 @@ export default function MatchTrackerView({
   useEffect(() => {
     if (!activeMatch?.id) {
       setOnPitchPlayerIds(null);
+      setMatchPeriod('1H');
+      setShowExtraTimePeriods(false);
+      setShootoutEvents([]);
       return;
     }
     try {
       const saved = localStorage.getItem(`match_on_pitch_${activeMatch.id}`);
       setOnPitchPlayerIds(saved ? JSON.parse(saved) : null);
+      const savedPeriod = localStorage.getItem(`match_period_${activeMatch.id}`) || '1H';
+      setMatchPeriod(savedPeriod);
+      setShowExtraTimePeriods(savedPeriod === 'ET1' || savedPeriod === 'ET2');
     } catch {
       setOnPitchPlayerIds(null);
+      setMatchPeriod('1H');
+      setShowExtraTimePeriods(false);
     }
+
+    const fetchShootoutEvents = async () => {
+      if (!isCupOrTournamentMatch(activeMatch)) {
+        setShootoutEvents([]);
+        return;
+      }
+      try {
+        const { data, error } = await supabase
+          .from('penalty_shootout_events')
+          .select('*')
+          .eq('match_id', activeMatch.id)
+          .order('kick_order', { ascending: true })
+          .order('created_at', { ascending: true });
+        if (!error && Array.isArray(data)) {
+          setShootoutEvents(data);
+        }
+      } catch {
+        // penalty_shootout_events table may not exist yet
+      }
+    };
+    fetchShootoutEvents();
   }, [activeMatch?.id]);
+
+  const isCupOrTourney = isCupOrTournamentMatch(activeMatch);
+  const allowedPeriods = isCupOrTourney ? ['1H', '2H', 'ET1', 'ET2'] : ['1H', '2H'];
+
+  const changeMatchPeriod = (nextPeriod) => {
+    setMatchPeriod(nextPeriod);
+    if (nextPeriod === 'ET1' || nextPeriod === 'ET2') {
+      setShowExtraTimePeriods(true);
+    }
+    if (activeMatch?.id) {
+      try {
+        localStorage.setItem(`match_period_${activeMatch.id}`, nextPeriod);
+      } catch {
+        // fallback
+      }
+    }
+  };
+
+  const handleChangeGoalPeriod = async (eventId, nextPeriod) => {
+    const normalized = nextPeriod || null;
+    const nextEvents = goalEvents.map((e) =>
+      e.id === eventId ? { ...e, period: normalized } : e
+    );
+    setGoalEvents(nextEvents);
+    saveLocalTimelineEvents(activeMatch.id, nextEvents);
+    if (setAllGoalEvents) {
+      setAllGoalEvents((prev) =>
+        (prev || []).map((e) => (e.id === eventId ? { ...e, period: normalized } : e))
+      );
+    }
+    if (!String(eventId).startsWith('local-') && !String(eventId).startsWith('synthetic-')) {
+      try {
+        await supabase.from('goal_events').update({ period: normalized }).eq('id', eventId);
+      } catch (err) {
+        console.warn('Could not update goal_event period:', err);
+      }
+    }
+  };
+
+  const handleMarkPeriodFromGoal = async (fromIdx, targetPeriod) => {
+    const updated = goalEvents.map((e, idx) =>
+      idx >= fromIdx ? { ...e, period: targetPeriod } : { ...e, period: e.period || '1H' }
+    );
+    setGoalEvents(updated);
+    saveLocalTimelineEvents(activeMatch.id, updated);
+    if (setAllGoalEvents) {
+      setAllGoalEvents((prev) => {
+        const others = (prev || []).filter((e) => String(e.match_id) !== String(activeMatch.id));
+        return [...others, ...updated];
+      });
+    }
+    for (const evt of updated) {
+      if (!String(evt.id).startsWith('local-') && !String(evt.id).startsWith('synthetic-')) {
+        try {
+          await supabase.from('goal_events').update({ period: evt.period }).eq('id', evt.id);
+        } catch (err) {
+          console.warn('Could not bulk update goal_event period:', err);
+        }
+      }
+    }
+  };
+
+  const handleRecordShootoutKick = async (result) => {
+    if (shootoutSide === 'team' && !shootoutPlayerId) return;
+    const nextOrder = shootoutEvents.length > 0
+      ? Math.max(...shootoutEvents.map((k) => k.kick_order || 0)) + 1
+      : 1;
+    const payload = {
+      match_id: activeMatch.id,
+      side: shootoutSide,
+      player_id: shootoutSide === 'team' ? shootoutPlayerId : null,
+      result,
+      kick_order: nextOrder,
+      created_at: new Date().toISOString()
+    };
+    let saved = { ...payload, id: `local-pen-${Date.now()}` };
+    if (!isOfflineId(activeMatch.id) && (typeof navigator === 'undefined' || navigator.onLine)) {
+      try {
+        const { data, error } = await supabase
+          .from('penalty_shootout_events')
+          .insert([payload])
+          .select()
+          .single();
+        if (!error && data) saved = data;
+      } catch (err) {
+        console.warn('Could not insert penalty_shootout_event:', err);
+      }
+    }
+    setShootoutEvents((prev) => [...prev, saved]);
+    if (shootoutSide === 'team') {
+      setShootoutPlayerId(null);
+      setShootoutSide('opponent');
+    } else {
+      setShootoutSide('team');
+    }
+  };
+
+  const handleDeleteShootoutKick = async (kickId) => {
+    setShootoutEvents((prev) => prev.filter((k) => k.id !== kickId));
+    if (!String(kickId).startsWith('local-pen-')) {
+      try {
+        await supabase.from('penalty_shootout_events').delete().eq('id', kickId);
+      } catch (err) {
+        console.warn('Could not delete penalty_shootout_event:', err);
+      }
+    }
+  };
+
+  const shootoutTeamGoals = shootoutEvents.filter((k) => k.side === 'team' && k.result === 'scored').length;
+  const shootoutOppGoals = shootoutEvents.filter((k) => k.side === 'opponent' && k.result === 'scored').length;
 
   const dcPinnedSet = new Set(dcPinnedIds);
   const onPitchSet = Array.isArray(onPitchPlayerIds) ? new Set(onPitchPlayerIds.map(String)) : null;
@@ -2277,6 +2447,7 @@ export default function MatchTrackerView({
     }) || availableColumns.some((col) => hiddenColumns.includes(col.key));
 
   const timeline = computeTimelineWithScores(goalEvents, activeMatch.opponent, squad);
+  const timelineDisplayItems = buildTimelineDisplayItems(timeline);
 
   return (
     <div className="app-container app-view-tracker">
@@ -2383,6 +2554,55 @@ export default function MatchTrackerView({
           </div>
         )}
 
+        {/* Match Period Switcher (1st Half / 2nd Half + Extra Time for Cup/Tournament) */}
+        <div className="period-switcher-bar" role="group" aria-label="Match period">
+          <button
+            type="button"
+            className={`period-pill-btn ${matchPeriod === '1H' ? 'active' : ''}`}
+            onClick={() => changeMatchPeriod('1H')}
+          >
+            1st Half
+          </button>
+          <button
+            type="button"
+            className={`period-pill-btn ${matchPeriod === '2H' ? 'active' : ''}`}
+            onClick={() => changeMatchPeriod('2H')}
+          >
+            2nd Half
+          </button>
+          {isCupOrTourney && !showExtraTimePeriods && (
+            <button
+              type="button"
+              className="period-pill-btn is-et-toggle"
+              onClick={() => {
+                setShowExtraTimePeriods(true);
+                changeMatchPeriod('ET1');
+              }}
+              title="Enable Extra Time periods"
+            >
+              + ET
+            </button>
+          )}
+          {isCupOrTourney && showExtraTimePeriods && (
+            <>
+              <button
+                type="button"
+                className={`period-pill-btn ${matchPeriod === 'ET1' ? 'active' : ''}`}
+                onClick={() => changeMatchPeriod('ET1')}
+              >
+                ET 1
+              </button>
+              <button
+                type="button"
+                className={`period-pill-btn ${matchPeriod === 'ET2' ? 'active' : ''}`}
+                onClick={() => changeMatchPeriod('ET2')}
+              >
+                ET 2
+              </button>
+            </>
+          )}
+        </div>
+
         {/* Goal Order Timeline Card */}
         <div className="timeline-card">
           <div className="timeline-header">
@@ -2410,7 +2630,16 @@ export default function MatchTrackerView({
                 </div>
               ) : (
                 <div className="timeline-list">
-                  {timeline.map((goal, idx) => (
+                  {timelineDisplayItems.map((item) => {
+                    if (item.type === 'divider') {
+                      return (
+                        <div key={item.key} className="timeline-period-divider" role="separator">
+                          <span>{item.label}</span>
+                        </div>
+                      );
+                    }
+                    const { goal, idx } = item;
+                    return (
                     <div key={goal.id || idx} className="timeline-item">
                       {activeMatch?.status !== 'finished' ? (
                         <select
@@ -2474,6 +2703,17 @@ export default function MatchTrackerView({
 
                       {activeMatch?.status !== 'finished' && (
                         <div className="timeline-actions">
+                          <select
+                            className="timeline-period-select"
+                            value={goal.period || '1H'}
+                            onChange={(e) => handleChangeGoalPeriod(goal.id, e.target.value)}
+                            title="Change match period for this goal"
+                            aria-label="Goal period"
+                          >
+                            {allowedPeriods.map((p) => (
+                              <option key={p} value={p}>{PERIOD_SHORT_LABELS[p]}</option>
+                            ))}
+                          </select>
                           <button
                             onClick={() => handleMoveGoal(idx, idx - 1)}
                             disabled={idx === 0}
@@ -2500,7 +2740,8 @@ export default function MatchTrackerView({
                         </div>
                       )}
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -2555,7 +2796,7 @@ export default function MatchTrackerView({
             </button>
           )}
 
-          {(showDC || showShotPitchMap) && (
+          {(showDC || showShotPitchMap || isCupOrTourney) && (
             <div className="tracker-actions-divider" role="separator">
               <span>Live Tracking</span>
             </div>
@@ -2593,6 +2834,24 @@ export default function MatchTrackerView({
             >
               <span className="btn-action-title">Record Shot</span>
               {totalAttempts > 0 && <span className="btn-action-badge shot">{totalAttempts}</span>}
+            </button>
+          )}
+
+          {isCupOrTourney && (
+            <button
+              type="button"
+              onClick={() => {
+                setShootoutSide('team');
+                setShootoutPlayerId(null);
+                setShowShootoutModal(true);
+              }}
+              className="btn-action-tracker btn-action-shootout"
+              title="Track penalty shootout kicks (separate from match goals & shots)"
+            >
+              <span className="btn-action-title">Penalty Shootout</span>
+              {shootoutEvents.length > 0 && (
+                <span className="btn-action-badge shootout">{shootoutTeamGoals} – {shootoutOppGoals}</span>
+              )}
             </button>
           )}
         </div>
@@ -4003,6 +4262,87 @@ export default function MatchTrackerView({
 
                 {/* Scrollable Body */}
                 <div className="unified-tracker-body">
+                  {/* Match Period & Shootout Quick Bar */}
+                  <section className="unified-section">
+                    <div className="unified-section-header">
+                      <div className="unified-section-title">
+                        <Clock size={16} style={{ color: 'var(--color-primary)' }} />
+                        <span>Match Period</span>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                        {timeline.length > 0 && (
+                          <button
+                            type="button"
+                            className="unified-gk-change-btn"
+                            onClick={() => setShowPeriodEditorModal(true)}
+                            title="Retroactively adjust which period goals occurred in"
+                          >
+                            Edit Periods
+                          </button>
+                        )}
+                        {isCupOrTourney && (
+                          <button
+                            type="button"
+                            className="unified-gk-change-btn"
+                            onClick={() => {
+                              setShootoutSide('team');
+                              setShootoutPlayerId(null);
+                              setShowShootoutModal(true);
+                            }}
+                          >
+                            Penalties{shootoutEvents.length > 0 ? ` (${shootoutTeamGoals}-${shootoutOppGoals})` : ''}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="period-switcher-bar is-compact" role="group" aria-label="Match period">
+                      <button
+                        type="button"
+                        className={`period-pill-btn ${matchPeriod === '1H' ? 'active' : ''}`}
+                        onClick={() => changeMatchPeriod('1H')}
+                      >
+                        1st Half
+                      </button>
+                      <button
+                        type="button"
+                        className={`period-pill-btn ${matchPeriod === '2H' ? 'active' : ''}`}
+                        onClick={() => changeMatchPeriod('2H')}
+                      >
+                        2nd Half
+                      </button>
+                      {isCupOrTourney && !showExtraTimePeriods && (
+                        <button
+                          type="button"
+                          className="period-pill-btn is-et-toggle"
+                          onClick={() => {
+                            setShowExtraTimePeriods(true);
+                            changeMatchPeriod('ET1');
+                          }}
+                        >
+                          + ET
+                        </button>
+                      )}
+                      {isCupOrTourney && showExtraTimePeriods && (
+                        <>
+                          <button
+                            type="button"
+                            className={`period-pill-btn ${matchPeriod === 'ET1' ? 'active' : ''}`}
+                            onClick={() => changeMatchPeriod('ET1')}
+                          >
+                            ET 1
+                          </button>
+                          <button
+                            type="button"
+                            className={`period-pill-btn ${matchPeriod === 'ET2' ? 'active' : ''}`}
+                            onClick={() => changeMatchPeriod('ET2')}
+                          >
+                            ET 2
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </section>
+
                   {/* 0. On Pitch Lineup Section */}
                   <section className="unified-section">
                     <div className="unified-section-header">
@@ -4623,6 +4963,200 @@ export default function MatchTrackerView({
                   Done
                 </button>
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* Retroactive Timeline Period Editor Modal (for Matchday Console) */}
+        {showPeriodEditorModal && (
+          <div className="modal-overlay" style={{ zIndex: 1100 }} onClick={() => setShowPeriodEditorModal(false)}>
+            <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '460px' }}>
+              <div className="flex-between mb-3">
+                <div>
+                  <h3 className="title-md" style={{ marginBottom: 0 }}>Edit Goal Periods</h3>
+                  <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', fontWeight: 600 }}>
+                    Adjust which half each goal was scored in
+                  </span>
+                </div>
+                <button onClick={() => setShowPeriodEditorModal(false)} className="btn-icon" aria-label="Close">
+                  <X size={20} />
+                </button>
+              </div>
+
+              {timeline.length === 0 ? (
+                <div className="empty-state">No goals recorded yet.</div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', maxHeight: '55vh', overflowY: 'auto' }}>
+                  {timeline.map((goal, idx) => (
+                    <div key={goal.id || idx} className="period-editor-row">
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontWeight: 700, fontSize: '0.84rem', color: 'var(--color-text-main)' }}>
+                          #{goal.orderNumber} · {goal.scoreFormatted} · {goal.scorerName}
+                        </div>
+                        <button
+                          type="button"
+                          className="period-from-here-btn"
+                          onClick={() => handleMarkPeriodFromGoal(idx, '2H')}
+                        >
+                          Mark 2nd Half from here ↓
+                        </button>
+                      </div>
+                      <select
+                        className="timeline-period-select"
+                        value={goal.period || '1H'}
+                        onChange={(e) => handleChangeGoalPeriod(goal.id, e.target.value)}
+                      >
+                        {allowedPeriods.map((p) => (
+                          <option key={p} value={p}>{PERIOD_LABELS[p]}</option>
+                        ))}
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <button onClick={() => setShowPeriodEditorModal(false)} className="btn btn-primary mt-3" style={{ width: '100%' }}>
+                Done
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Penalty Shootout Modal (Cup & Tournament Matches Only) */}
+        {showShootoutModal && isCupOrTourney && (
+          <div className="modal-overlay" style={{ zIndex: 1100 }} onClick={() => setShowShootoutModal(false)}>
+            <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '460px' }}>
+              <div className="flex-between mb-3">
+                <div>
+                  <h3 className="title-md" style={{ marginBottom: 0 }}>Penalty Shootout</h3>
+                  <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', fontWeight: 600 }}>
+                    Tracked separately from match goals &amp; shot stats
+                  </span>
+                </div>
+                <button onClick={() => setShowShootoutModal(false)} className="btn-icon" aria-label="Close">
+                  <X size={20} />
+                </button>
+              </div>
+
+              <div className="shootout-scoreboard">
+                <div className="shootout-team-col">
+                  <span className="shootout-team-label">{teamInfo.name}</span>
+                  <span className="shootout-team-score">{shootoutTeamGoals}</span>
+                </div>
+                <span className="shootout-vs">PENS</span>
+                <div className="shootout-team-col">
+                  <span className="shootout-team-label">{activeMatch.opponent || 'Opposition'}</span>
+                  <span className="shootout-team-score">{shootoutOppGoals}</span>
+                </div>
+              </div>
+
+              <div className="period-switcher-bar is-compact mb-3" role="group" aria-label="Kick taker side">
+                <button
+                  type="button"
+                  className={`period-pill-btn ${shootoutSide === 'team' ? 'active' : ''}`}
+                  onClick={() => setShootoutSide('team')}
+                >
+                  {teamInfo.name} Kick
+                </button>
+                <button
+                  type="button"
+                  className={`period-pill-btn ${shootoutSide === 'opponent' ? 'active' : ''}`}
+                  onClick={() => setShootoutSide('opponent')}
+                >
+                  {activeMatch.opponent || 'Opponent'} Kick
+                </button>
+              </div>
+
+              {shootoutSide === 'team' && (
+                <div className="mb-3">
+                  <div style={{ fontSize: '0.76rem', fontWeight: 700, color: 'var(--color-text-muted)', marginBottom: '0.4rem' }}>
+                    1. Select Penalty Taker
+                  </div>
+                  <div className="shot-player-grid" style={{ maxHeight: '160px' }}>
+                    {playersInMatch.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className={`shot-player-tile ${shootoutPlayerId === p.id ? 'selected' : ''}`}
+                        onClick={() => setShootoutPlayerId(p.id)}
+                      >
+                        <div className="avatar" style={{ width: '1.6rem', height: '1.6rem', fontSize: '0.72rem', flexShrink: 0 }}>
+                          {p.name.charAt(0).toUpperCase()}
+                        </div>
+                        <span className="shot-player-name">{p.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div style={{ fontSize: '0.76rem', fontWeight: 700, color: 'var(--color-text-muted)', marginBottom: '0.4rem' }}>
+                {shootoutSide === 'team' ? '2. Select Outcome' : 'Select Opposition Outcome'}
+              </div>
+              <div className="shootout-outcome-row">
+                <button
+                  type="button"
+                  className="shootout-outcome-btn scored"
+                  disabled={shootoutSide === 'team' && !shootoutPlayerId}
+                  onClick={() => handleRecordShootoutKick('scored')}
+                >
+                  ⚽ Scored
+                </button>
+                <button
+                  type="button"
+                  className="shootout-outcome-btn saved"
+                  disabled={shootoutSide === 'team' && !shootoutPlayerId}
+                  onClick={() => handleRecordShootoutKick('saved')}
+                >
+                  🧤 Saved
+                </button>
+                <button
+                  type="button"
+                  className="shootout-outcome-btn missed"
+                  disabled={shootoutSide === 'team' && !shootoutPlayerId}
+                  onClick={() => handleRecordShootoutKick('missed')}
+                >
+                  ❌ Missed
+                </button>
+              </div>
+
+              {shootoutEvents.length > 0 && (
+                <div className="mt-3">
+                  <div className="shot-kpi-label mb-2">Kicks ({shootoutEvents.length})</div>
+                  <div className="shootout-kick-list">
+                    {shootoutEvents.map((kick, idx) => {
+                      const taker = kick.side === 'team'
+                        ? (playersInMatch.find((p) => String(p.id) === String(kick.player_id))?.name || 'Player')
+                        : (activeMatch.opponent || 'Opponent');
+                      return (
+                        <div key={kick.id || idx} className="shootout-kick-row">
+                          <span className="match-shot-num">#{idx + 1}</span>
+                          <span className={`match-shot-badge ${kick.result}`}>
+                            {kick.result === 'scored' ? '⚽ Scored' : kick.result === 'saved' ? '🧤 Saved' : '❌ Missed'}
+                          </span>
+                          <span className="match-shot-player" style={{ flex: 1 }}>{taker}</span>
+                          <span style={{ fontSize: '0.68rem', color: 'var(--color-text-muted)', fontWeight: 600 }}>
+                            {kick.side === 'team' ? 'Team' : 'Opp'}
+                          </span>
+                          <button
+                            type="button"
+                            className="btn-timeline-del"
+                            onClick={() => handleDeleteShootoutKick(kick.id)}
+                            title="Remove kick"
+                            aria-label="Remove kick"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <button onClick={() => setShowShootoutModal(false)} className="btn btn-primary mt-3" style={{ width: '100%' }}>
+                Done
+              </button>
             </div>
           </div>
         )}
