@@ -1,5 +1,5 @@
 import { useState, useMemo } from 'react';
-import { Plus, Play, Trophy, ListOrdered, Edit2, Trash2, X, Check, ChevronRight, Eye, Calendar, Upload, Link2, RefreshCw, Download, Share } from 'lucide-react';
+import { Plus, Play, Trophy, ListOrdered, Edit2, Trash2, X, Check, ChevronRight, Eye, Calendar, Upload, Link2, RefreshCw, Download, Share, Lock, Unlock } from 'lucide-react';
 import TopNav from '../components/TopNav';
 import FixtureImportModal from '../components/FixtureImportModal';
 import ConfirmDialog from '../components/ConfirmDialog';
@@ -461,7 +461,51 @@ export default function MatchesView({
 
   const confirmDeleteMatch = (match, e) => {
     if (e) e.stopPropagation();
+    if (match?.is_locked) return;
     setMatchToDelete(match);
+  };
+
+  const handleQuickLockMatch = async (match, e) => {
+    if (e) e.stopPropagation();
+    if (!match || match.is_locked) return;
+    setMatches((prev) => prev.map((m) => (m.id === match.id ? { ...m, is_locked: true } : m)));
+    try {
+      localStorage.setItem(`match_locked_${match.id}`, 'true');
+    } catch {
+      // ignore storage errors
+    }
+    if (!isOfflineId(match.id)) {
+      try {
+        await supabase.from('matches').update({ is_locked: true }).eq('id', match.id);
+      } catch (err) {
+        console.warn('Could not lock match:', err);
+      }
+    }
+  };
+
+  const handleQuickLockTournament = async (tourney, e) => {
+    if (e) e.stopPropagation();
+    const ids = (tourney?.matches || []).map((m) => m.id);
+    if (ids.length === 0) return;
+    const idSet = new Set(ids.map(String));
+    setMatches((prev) =>
+      prev.map((m) => (idSet.has(String(m.id)) ? { ...m, is_locked: true } : m))
+    );
+    ids.forEach((id) => {
+      try {
+        localStorage.setItem(`match_locked_${id}`, 'true');
+      } catch {
+        // ignore storage errors
+      }
+    });
+    const onlineIds = ids.filter((id) => !isOfflineId(id));
+    if (onlineIds.length > 0) {
+      try {
+        await supabase.from('matches').update({ is_locked: true }).in('id', onlineIds);
+      } catch (err) {
+        console.warn('Could not lock tournament matches:', err);
+      }
+    }
   };
 
   const executeDeleteMatch = async () => {
@@ -871,15 +915,37 @@ export default function MatchesView({
                           <ListOrdered size={12} />
                           {match.competition || 'Friendly'}
                         </div>
-                        <button
-                          type="button"
-                          onClick={(e) => confirmDeleteMatch(match, e)}
-                          className="btn-delete-match"
-                          title="Delete Match"
-                          aria-label="Delete Match"
-                        >
-                          <Trash2 size={13} />
-                        </button>
+                        {match.is_locked ? (
+                          <span
+                            className="btn-lock-match is-locked"
+                            title="Match locked — open match to unlock"
+                            aria-label="Match locked"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <Lock size={13} />
+                          </span>
+                        ) : isFinished ? (
+                          <button
+                            type="button"
+                            onClick={(e) => handleQuickLockMatch(match, e)}
+                            className="btn-lock-match"
+                            title="Lock match to prevent accidental deletion"
+                            aria-label="Lock Match"
+                          >
+                            <Unlock size={13} />
+                          </button>
+                        ) : null}
+                        {!match.is_locked && (
+                          <button
+                            type="button"
+                            onClick={(e) => confirmDeleteMatch(match, e)}
+                            className="btn-delete-match"
+                            title="Delete Match"
+                            aria-label="Delete Match"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -1303,17 +1369,46 @@ export default function MatchesView({
                       </div>
 
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setTournamentToDelete(t);
-                          }}
-                          className="btn-icon-subtle"
-                          style={{ color: 'var(--color-danger)', padding: '0.25rem' }}
-                          title="Delete tournament and matches"
-                        >
-                          <Trash2 size={16} />
-                        </button>
+                        {(() => {
+                          const isTourneyLocked = t.matches.length > 0 && t.matches.every((m) => m.is_locked);
+                          return (
+                            <>
+                              {isTourneyLocked ? (
+                                <span
+                                  className="btn-lock-match is-locked"
+                                  title="Tournament locked — open tournament to unlock"
+                                  aria-label="Tournament locked"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <Lock size={14} />
+                                </span>
+                              ) : t.isFinished ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => handleQuickLockTournament(t, e)}
+                                  className="btn-lock-match"
+                                  title="Lock tournament and all its games"
+                                  aria-label="Lock Tournament"
+                                >
+                                  <Unlock size={14} />
+                                </button>
+                              ) : null}
+                              {!isTourneyLocked && (
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setTournamentToDelete(t);
+                                  }}
+                                  className="btn-icon-subtle"
+                                  style={{ color: 'var(--color-danger)', padding: '0.25rem' }}
+                                  title="Delete tournament and matches"
+                                >
+                                  <Trash2 size={16} />
+                                </button>
+                              )}
+                            </>
+                          );
+                        })()}
                         <ChevronRight size={18} style={{ color: 'var(--color-text-light)' }} />
                       </div>
                     </div>

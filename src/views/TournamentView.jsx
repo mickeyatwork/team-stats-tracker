@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect } from 'react';
-import { Trophy, Plus, X, Eye, Play, Edit2, Trash2, CheckCircle, Users } from 'lucide-react';
+import { Trophy, Plus, X, Eye, Play, Edit2, Trash2, CheckCircle, Users, Lock, Unlock } from 'lucide-react';
 import TopNav from '../components/TopNav';
 import ConfirmDialog from '../components/ConfirmDialog';
 import DatePicker from '../components/DatePicker';
@@ -307,7 +307,53 @@ export default function TournamentView({
 
   const confirmDeleteMatch = (match, e) => {
     if (e) e.stopPropagation();
+    if (match?.is_locked) return;
     setMatchToDelete(match);
+  };
+
+  const isTournamentLocked =
+    tournamentMatches.length > 0 && tournamentMatches.every((m) => m.is_locked);
+
+  const setTournamentLockedState = async (nextLocked) => {
+    const ids = tournamentMatches.map((m) => m.id);
+    if (ids.length === 0) return;
+    const idSet = new Set(ids.map(String));
+    setMatches((prev) =>
+      prev.map((m) => (idSet.has(String(m.id)) ? { ...m, is_locked: nextLocked } : m))
+    );
+    ids.forEach((id) => {
+      try {
+        if (nextLocked) localStorage.setItem(`match_locked_${id}`, 'true');
+        else localStorage.removeItem(`match_locked_${id}`);
+      } catch {
+        // ignore storage errors
+      }
+    });
+    const onlineIds = ids.filter((id) => !isOfflineId(id));
+    if (onlineIds.length > 0) {
+      try {
+        await supabase.from('matches').update({ is_locked: nextLocked }).in('id', onlineIds);
+      } catch (err) {
+        console.warn('Could not update tournament lock state:', err);
+      }
+    }
+  };
+
+  const handleUnlockTournament = () => {
+    setDialogConfig({
+      isOpen: true,
+      type: 'warning',
+      isAlert: false,
+      title: 'Unlock Tournament?',
+      message: `Unlocking "${tournamentName}" will also unlock all ${tournamentMatches.length} ${tournamentMatches.length === 1 ? 'game' : 'games'} inside it so they can be edited, re-opened, or deleted. Are you sure?`,
+      confirmText: 'Unlock Tournament',
+      cancelText: 'Cancel',
+      onConfirm: async () => {
+        setDialogConfig(null);
+        await setTournamentLockedState(false);
+      },
+      onCancel: () => setDialogConfig(null)
+    });
   };
 
   const executeDeleteMatch = async () => {
@@ -421,16 +467,45 @@ export default function TournamentView({
               </div>
             </div>
 
-            {/* Campaign Actions: Finish or Re-open */}
+            {/* Campaign Actions: Finish, Re-open, or Lock/Unlock */}
             <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
-              {isFinished ? (
+              {isTournamentLocked ? (
                 <button
-                  onClick={handleReopenTournament}
+                  type="button"
+                  onClick={handleUnlockTournament}
                   className="btn btn-secondary"
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem', width: 'auto' }}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.4rem',
+                    fontSize: '0.85rem',
+                    width: 'auto',
+                    borderColor: 'rgba(217, 119, 6, 0.5)',
+                    background: 'rgba(217, 119, 6, 0.1)',
+                    color: '#b45309'
+                  }}
                 >
-                  <Edit2 size={15} /> Re-open Tournament
+                  <Unlock size={15} /> Unlock Tournament
                 </button>
+              ) : isFinished ? (
+                <>
+                  <button
+                    onClick={handleReopenTournament}
+                    className="btn btn-secondary"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem', width: 'auto' }}
+                  >
+                    <Edit2 size={15} /> Re-open Tournament
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTournamentLockedState(true)}
+                    className="btn btn-secondary"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem', width: 'auto' }}
+                    title="Lock tournament and all games inside it"
+                  >
+                    <Lock size={15} /> Lock Tournament
+                  </button>
+                </>
               ) : (
                 <>
                   <button
@@ -572,7 +647,17 @@ export default function TournamentView({
                           <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>Score Hidden</span>
                         )}
 
-                        {!isFinished && (
+                        {m.is_locked && (
+                          <span
+                            className="btn-lock-match is-locked"
+                            title="Match locked — open match to unlock"
+                            aria-label="Match locked"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <Lock size={13} />
+                          </span>
+                        )}
+                        {!isFinished && !m.is_locked && (
                           <button
                             type="button"
                             onClick={(e) => confirmDeleteMatch(m, e)}
@@ -762,7 +847,17 @@ export default function TournamentView({
                           <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>Score Hidden</span>
                         )}
 
-                        {!isFinished && (
+                        {m.is_locked && (
+                          <span
+                            className="btn-lock-match is-locked"
+                            title="Match locked — open match to unlock"
+                            aria-label="Match locked"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <Lock size={13} />
+                          </span>
+                        )}
+                        {!isFinished && !m.is_locked && (
                           <button
                             type="button"
                             onClick={(e) => confirmDeleteMatch(m, e)}

@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { Target, Award, Shield, X, Check, ChevronDown, Clock, ArrowUp, ArrowDown, Trash2, Plus, Sparkles, HelpCircle, RotateCcw, Edit2, Crosshair, ShieldCheck, Star } from 'lucide-react';
+import { Target, Award, Shield, X, Check, ChevronDown, Clock, ArrowUp, ArrowDown, Trash2, Plus, Sparkles, HelpCircle, RotateCcw, Edit2, Crosshair, ShieldCheck, Star, Lock, Unlock } from 'lucide-react';
 import TopNav from '../components/TopNav';
 import ConfirmDialog from '../components/ConfirmDialog';
 import PitchShotMap from '../components/PitchShotMap';
@@ -98,9 +98,44 @@ export default function MatchReportView({
   };
 
   const handleReopenTracker = async () => {
+    if (activeMatch?.is_locked) return;
     setMatches((prev) => prev.map((m) => (m.id === activeMatch.id ? { ...m, status: 'active' } : m)));
     await supabase.from('matches').update({ status: 'active' }).eq('id', activeMatch.id);
     setCurrentView('match_tracker');
+  };
+
+  const setMatchLockedState = async (nextLocked) => {
+    setMatches((prev) =>
+      prev.map((m) => (m.id === activeMatch.id ? { ...m, is_locked: nextLocked } : m))
+    );
+    try {
+      if (nextLocked) {
+        localStorage.setItem(`match_locked_${activeMatch.id}`, 'true');
+      } else {
+        localStorage.removeItem(`match_locked_${activeMatch.id}`);
+      }
+    } catch {
+      // ignore storage errors
+    }
+    if (!isOfflineId(activeMatch.id)) {
+      try {
+        await supabase.from('matches').update({ is_locked: nextLocked }).eq('id', activeMatch.id);
+      } catch (err) {
+        console.warn('Could not update match lock state:', err);
+      }
+    }
+  };
+
+  const handleUnlockMatch = () => {
+    showConfirmDialog({
+      title: 'Unlock Match?',
+      message: `Unlocking vs ${activeMatch.opponent || 'Opposition'} will allow this match to be edited, re-opened, or deleted. Are you sure you want to unlock it?`,
+      type: 'warning',
+      confirmText: 'Unlock Match',
+      onConfirm: async () => {
+        await setMatchLockedState(false);
+      }
+    });
   };
 
   const togglePotm = async (playerId) => {
@@ -842,13 +877,20 @@ export default function MatchReportView({
       <div className="view-container">
         {/* Score header */}
         <div className="card" style={{ marginBottom: '1.5rem', textAlign: 'center' }}>
-          <div className="badge badge-blue" style={{ display: 'inline-flex', marginBottom: '1rem' }}>
-            {activeMatch.competition === 'Tournament'
-              ? (() => {
-                  const { name, round } = parseTournament(activeMatch.tournament);
-                  return round ? `${name} (${round})` : name;
-                })()
-              : activeMatch.competition || 'Friendly'}
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', marginBottom: '1rem', flexWrap: 'wrap', justifyContent: 'center' }}>
+            <div className="badge badge-blue" style={{ display: 'inline-flex' }}>
+              {activeMatch.competition === 'Tournament'
+                ? (() => {
+                    const { name, round } = parseTournament(activeMatch.tournament);
+                    return round ? `${name} (${round})` : name;
+                  })()
+                : activeMatch.competition || 'Friendly'}
+            </div>
+            {activeMatch.is_locked && (
+              <span className="badge-locked">
+                <Lock size={12} /> Locked
+              </span>
+            )}
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '2rem' }}>
@@ -884,10 +926,10 @@ export default function MatchReportView({
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap', marginTop: '1rem' }}>
-            {showPotm && playersInMatch.length > 0 && (
+            {activeMatch.is_locked ? (
               <button
                 type="button"
-                onClick={() => setShowPotmDialog(true)}
+                onClick={handleUnlockMatch}
                 className="btn btn-secondary"
                 style={{
                   width: 'auto',
@@ -901,24 +943,65 @@ export default function MatchReportView({
                   color: '#b45309'
                 }}
               >
-                <Star size={14} fill={potmPlayers.length > 0 ? 'currentColor' : 'none'} />
-                {potmPlayers.length > 0 ? 'Edit Player of the Match' : 'Add Player of the Match'}
+                <Unlock size={14} /> Unlock Match
               </button>
+            ) : (
+              <>
+                {showPotm && playersInMatch.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowPotmDialog(true)}
+                    className="btn btn-secondary"
+                    style={{
+                      width: 'auto',
+                      padding: '0.45rem 1rem',
+                      fontSize: '0.825rem',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.4rem',
+                      borderColor: 'rgba(217, 119, 6, 0.5)',
+                      background: 'rgba(217, 119, 6, 0.1)',
+                      color: '#b45309'
+                    }}
+                  >
+                    <Star size={14} fill={potmPlayers.length > 0 ? 'currentColor' : 'none'} />
+                    {potmPlayers.length > 0 ? 'Edit Player of the Match' : 'Add Player of the Match'}
+                  </button>
+                )}
+                <button
+                  onClick={handleReopenTracker}
+                  className="btn btn-secondary"
+                  style={{
+                    width: 'auto',
+                    padding: '0.45rem 1rem',
+                    fontSize: '0.825rem',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.4rem'
+                  }}
+                >
+                  <Edit2 size={14} /> Re-open Match Tracker
+                </button>
+                {isFinished && (
+                  <button
+                    type="button"
+                    onClick={() => setMatchLockedState(true)}
+                    className="btn btn-secondary"
+                    style={{
+                      width: 'auto',
+                      padding: '0.45rem 1rem',
+                      fontSize: '0.825rem',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.4rem'
+                    }}
+                    title="Lock this completed match to prevent accidental deletion or edits"
+                  >
+                    <Lock size={14} /> Lock Match
+                  </button>
+                )}
+              </>
             )}
-            <button
-              onClick={handleReopenTracker}
-              className="btn btn-secondary"
-              style={{
-                width: 'auto',
-                padding: '0.45rem 1rem',
-                fontSize: '0.825rem',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.4rem'
-              }}
-            >
-              <Edit2 size={14} /> Re-open Match Tracker
-            </button>
           </div>
         </div>
 

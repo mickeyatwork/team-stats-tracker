@@ -4844,6 +4844,54 @@ body {
   background: var(--color-bg-body);
 }
 
+/* Completed Match Locking */
+.badge-locked {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.22rem;
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 0.16rem 0.5rem;
+  border-radius: var(--radius-full);
+  background: rgba(100, 116, 139, 0.14);
+  color: var(--color-text-muted);
+  border: 1px solid var(--color-border);
+}
+
+.btn-lock-match {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.7rem;
+  height: 1.7rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-body);
+  color: var(--color-text-muted);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.btn-lock-match:hover {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+  background: var(--color-primary-light);
+}
+
+.btn-lock-match.is-locked {
+  border-color: var(--color-border);
+  background: rgba(100, 116, 139, 0.14);
+  color: var(--color-text-muted);
+  cursor: default;
+}
+
+.btn-lock-match.is-locked:hover {
+  border-color: var(--color-border);
+  background: rgba(100, 116, 139, 0.14);
+  color: var(--color-text-muted);
+}
+
+
 
 
 
