@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { supabase } from './supabaseClient';
 import AuthView from './views/AuthView';
 import TeamSetupView from './views/TeamSetupView';
@@ -30,7 +30,23 @@ import {
 import { Shield, X, AlertOctagon, LogOut } from 'lucide-react';
 import ConfirmDialog from './components/ConfirmDialog';
 
+const NAV_STATE_STORAGE_KEY = 'matchday_active_nav_state';
+
+function readSavedNavState() {
+  try {
+    const raw = localStorage.getItem(NAV_STATE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') return parsed;
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
 export default function App() {
+  const initialNavStateRef = useRef(readSavedNavState());
+
   // Theme State
   const [currentTheme, setCurrentTheme] = useState(getSavedTheme);
 
@@ -40,8 +56,12 @@ export default function App() {
 
   // Auth & Profile State
   const [session, setSession] = useState(null);
+  const sessionRef = useRef(null);
+  sessionRef.current = session;
+  const sessionUserId = session?.user?.id || null;
   const [currentUserProfile, setCurrentUserProfile] = useState(null);
   const [isAppLoading, setIsAppLoading] = useState(true);
+  const [isMatchesLoading, setIsMatchesLoading] = useState(false);
 
   // Clubs & Teams State
   const [allClubs, setAllClubs] = useState([]);
@@ -60,11 +80,26 @@ export default function App() {
   const [allSeasonsGoalEvents, setAllSeasonsGoalEvents] = useState([]);
   const [allSeasonsAttemptEvents, setAllSeasonsAttemptEvents] = useState([]);
 
-  // Navigation State
-  const [currentView, setCurrentView] = useState('matches');
-  const [activeMatchId, setActiveMatchId] = useState(null);
-  const [activeTournamentName, setActiveTournamentName] = useState(null);
-  const [returnToTournament, setReturnToTournament] = useState(null);
+  // Navigation State (restored from localStorage so locking phone / tab reload keeps place)
+  const [currentView, setCurrentView] = useState(() => initialNavStateRef.current?.currentView || 'matches');
+  const [activeMatchId, setActiveMatchId] = useState(() => initialNavStateRef.current?.activeMatchId || null);
+  const [activeTournamentName, setActiveTournamentName] = useState(() => initialNavStateRef.current?.activeTournamentName || null);
+  const [returnToTournament, setReturnToTournament] = useState(() => initialNavStateRef.current?.returnToTournament || null);
+
+  useEffect(() => {
+    try {
+      const payload = {
+        currentView,
+        activeMatchId,
+        teamId: teamInfo?.id || initialNavStateRef.current?.teamId || null,
+        activeTournamentName,
+        returnToTournament
+      };
+      localStorage.setItem(NAV_STATE_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // ignore storage errors
+    }
+  }, [currentView, activeMatchId, teamInfo?.id, activeTournamentName, returnToTournament]);
 
   // Add Team Modal State
   const [showAddTeamModal, setShowAddTeamModal] = useState(false);
@@ -102,7 +137,7 @@ export default function App() {
 
   // Automatically flush offline queue when connectivity returns or periodically if items are pending
   useEffect(() => {
-    if (!session) return;
+    if (!sessionUserId) return;
 
     const runSync = () => {
       flushOfflineSyncQueue(supabase, {
@@ -122,27 +157,31 @@ export default function App() {
       window.removeEventListener('online', runSync);
       clearInterval(interval);
     };
-  }, [session]);
+  }, [sessionUserId]);
 
   // Auth Subscription
   useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setSession(session);
+    supabase.auth.getSession().then(({ data: { session: initialSession } }) => {
+      setSession(initialSession);
+      if (!initialSession) {
+        setIsAppLoading(false);
+      }
     });
 
     const {
       data: { subscription }
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      setSession(session);
+    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession);
     });
 
     return () => subscription.unsubscribe();
   }, []);
 
-  // Fetch User Profile, Clubs & Teams when session changes
+  // Fetch User Profile, Clubs & Teams only when the authenticated user actually changes
+  // (avoids unmounting MatchTrackerView / Matchday Console on TOKEN_REFRESHED after phone unlock)
   useEffect(() => {
-    if (session) {
-      loadUserContext();
+    if (sessionUserId) {
+      loadUserContext(sessionRef.current);
     } else {
       setCurrentUserProfile(null);
       setAllClubs([]);
@@ -150,15 +189,19 @@ export default function App() {
       setTeamInfo(null);
       setIsAppLoading(false);
     }
-  }, [session]);
+  }, [sessionUserId]);
 
-  const loadUserContext = async () => {
+  const loadUserContext = async (activeSession = sessionRef.current) => {
+    if (!activeSession?.user) {
+      setIsAppLoading(false);
+      return;
+    }
     setIsAppLoading(true);
     try {
-      const email = session.user.email;
+      const email = activeSession.user.email;
 
       // 0. Load User Preferences from user_preferences table / metadata
-      const loadedPrefs = await fetchUserPreferences(session);
+      const loadedPrefs = await fetchUserPreferences(activeSession);
       if (loadedPrefs?.theme) {
         setCurrentTheme(loadedPrefs.theme);
       }
@@ -182,8 +225,8 @@ export default function App() {
       // Default fallback: recognize current session user as Dev Admin if no profiles found yet
       if (!profile) {
         profile = {
-          id: session.user.id,
-          auth_user_id: session.user.id,
+          id: activeSession.user.id,
+          auth_user_id: activeSession.user.id,
           email: email,
           name: email.split('@')[0],
           role: ROLES.DEV_ADMIN,
@@ -290,10 +333,15 @@ export default function App() {
         saveOfflineTeamsCache(enrichedTeams, clubsList);
         markServerUnreachable(false);
 
-        // Retain current team if valid, otherwise select most recent season's team
+        // Retain current team if valid, otherwise restore saved team or select most recent season's team
+        const savedTeamId = initialNavStateRef.current?.teamId;
         setTeamInfo((prev) => {
           if (prev && enrichedTeams.some((t) => t.id === prev.id)) {
             return prev;
+          }
+          if (savedTeamId) {
+            const restored = enrichedTeams.find((t) => String(t.id) === String(savedTeamId));
+            if (restored) return restored;
           }
           return enrichedTeams[0];
         });
@@ -303,7 +351,15 @@ export default function App() {
           markServerUnreachable(true);
           setAllTeams(cached.teams);
           if (cached.clubs?.length > 0) setAllClubs(cached.clubs);
-          setTeamInfo((prev) => prev || cached.teams[0]);
+          const savedTeamId = initialNavStateRef.current?.teamId;
+          setTeamInfo((prev) => {
+            if (prev) return prev;
+            if (savedTeamId) {
+              const restored = cached.teams.find((t) => String(t.id) === String(savedTeamId));
+              if (restored) return restored;
+            }
+            return cached.teams[0];
+          });
         } else {
           setAllTeams([]);
           setTeamInfo(null);
@@ -316,21 +372,39 @@ export default function App() {
         markServerUnreachable(true);
         setAllTeams(cached.teams);
         if (cached.clubs?.length > 0) setAllClubs(cached.clubs);
-        setTeamInfo((prev) => prev || cached.teams[0]);
+        const savedTeamId = initialNavStateRef.current?.teamId;
+        setTeamInfo((prev) => {
+          if (prev) return prev;
+          if (savedTeamId) {
+            const restored = cached.teams.find((t) => String(t.id) === String(savedTeamId));
+            if (restored) return restored;
+          }
+          return cached.teams[0];
+        });
       }
     } finally {
       setIsAppLoading(false);
     }
   };
 
-  // Fetch Squad & Matches when teamInfo changes (scoped to active team)
+  // Fetch Squad & Matches when active team changes (scoped to active team)
   useEffect(() => {
-    if (session && teamInfo) {
+    if (sessionUserId && teamInfo?.id) {
+      // Immediately hydrate from offline cache if matches are empty so restored match_tracker renders instantly
+      const cached = getOfflineTeamDataCache(teamInfo.id);
+      if (cached.squad?.length > 0) {
+        setSquad((prev) => (prev.length > 0 ? prev : cached.squad));
+      }
+      if (cached.matches?.length > 0) {
+        const mergedCached = mergeOfflineDirtyMatches(cached.matches, teamInfo.id);
+        setMatches((prev) => (prev.length > 0 ? prev : mergedCached));
+      }
       fetchSquadAndMatches();
     }
-  }, [session, teamInfo]);
+  }, [sessionUserId, teamInfo?.id]);
 
   const fetchSquadAndMatches = async () => {
+    setIsMatchesLoading(true);
     try {
       // Flush any pending offline changes first if online
       await flushOfflineSyncQueue(supabase);
@@ -477,6 +551,8 @@ export default function App() {
       if (cached.squad?.length > 0) setSquad(cached.squad);
       const mergedOfflineMatches = mergeOfflineDirtyMatches(cached.matches || [], teamInfo?.id);
       setMatches(mergedOfflineMatches);
+    } finally {
+      setIsMatchesLoading(false);
     }
   };
 
@@ -614,11 +690,17 @@ export default function App() {
 
   const handleSignOut = async () => {
     await supabase.auth.signOut();
+    try {
+      localStorage.removeItem(NAV_STATE_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
     setTeamInfo(null);
     setAllTeams([]);
     setSquad([]);
     setMatches([]);
     setCurrentUserProfile(null);
+    setActiveMatchId(null);
     setCurrentView('matches');
   };
 
@@ -745,6 +827,16 @@ export default function App() {
           setReturnToTournament={setReturnToTournament}
           setActiveTournamentName={setActiveTournamentName}
         />
+      );
+    }
+
+    if ((currentView === 'match_tracker' || currentView === 'match_report') && activeMatchId && !activeMatch && isMatchesLoading) {
+      return (
+        <div className="app-container" style={{ justifyContent: 'center', alignItems: 'center' }}>
+          <div className="card" style={{ padding: '2rem', textAlign: 'center' }}>
+            <h2 className="title-md text-gradient">Restoring Match...</h2>
+          </div>
+        </div>
       );
     }
 

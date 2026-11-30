@@ -46,9 +46,11 @@ export default function PitchShotMap({
   defaultScope = 'attacking',
   allowFullScroll = false,
   readOnly = false,
+  scaleByXG = false,
+  editMode = false,
   selectedShotId = null,
   onSelectShot = null,
-  scaleByXG = false
+  isRepositioning = false
 }) {
   const svgRef = useRef(null);
   const wrapperRef = useRef(null);
@@ -258,6 +260,8 @@ export default function PitchShotMap({
       return;
     }
 
+    if (editMode && !isRepositioning) return;
+
     const svg = svgRef.current;
     if (!svg || !onChange) return;
 
@@ -338,20 +342,24 @@ export default function PitchShotMap({
       </div>
 
       <div className="pitch-coord-row">
-        <span className="pitch-coord-readout">
-          {readOnly
-            ? (onSelectShot ? 'Tap any shot pin for details · Pinch to zoom' : 'Pinch to zoom')
-            : value
-              ? `X ${value.x}% · Y ${value.y}%`
-              : zoom > 1
-                ? 'Tap to mark shot · Drag with 1 finger to pan'
-                : 'Tap pitch to mark shot · Pinch to zoom'}
+        <span className={`pitch-coord-readout ${editMode ? 'is-edit-mode' : ''}`}>
+          {isRepositioning
+            ? 'Tap anywhere on the pitch to move this shot'
+            : editMode
+              ? 'Edit mode — tap a shot marker to edit or remove'
+              : readOnly
+                ? (onSelectShot ? 'Tap any shot pin for details · Pinch to zoom' : 'Pinch to zoom')
+                : value
+                  ? `X ${value.x}% · Y ${value.y}%`
+                  : zoom > 1
+                    ? 'Tap to mark shot · Drag with 1 finger to pan'
+                    : 'Tap pitch to mark shot · Pinch to zoom'}
         </span>
       </div>
 
       <div
         ref={wrapperRef}
-        className={`pitch-map-wrapper ${isFull ? 'is-full' : 'is-half'} ${allowFullScroll ? 'is-unclamped' : ''} ${zoom > 1 ? 'is-zoomed' : ''}`}
+        className={`pitch-map-wrapper ${isFull ? 'is-full' : 'is-half'} ${allowFullScroll ? 'is-unclamped' : ''} ${zoom > 1 ? 'is-zoomed' : ''} ${editMode && !isRepositioning ? 'is-edit-mode' : ''}`}
       >
         <svg
           ref={svgRef}
@@ -469,42 +477,65 @@ export default function PitchShotMap({
             .filter((s) => typeof s.pitch_x === 'number' && typeof s.pitch_y === 'number')
             .map((shot, idx) => {
               const color = RESULT_COLOURS[shot.result] || '#ffffff';
-              const isSelected = selectedShotId !== null && shot.id === selectedShotId;
+              const isSelected = selectedShotId != null && String(shot.id) === String(selectedShotId);
+              const isEditInteractive = editMode && !isRepositioning && typeof onSelectShot === 'function';
+              const isInteractive = (isEditInteractive || readOnly) && typeof onSelectShot === 'function';
+              const cy = toSvgY(shot.pitch_y);
               const baseRadius = scaleByXG && typeof shot.xg === 'number'
                 ? 1.45 + Math.min(shot.xg, 0.7) * 2.1
-                : 1.9;
+                : isEditInteractive
+                  ? 2.2
+                  : 1.9;
               const pinRadius = isSelected ? baseRadius + 0.5 : baseRadius;
+
+              if (isRepositioning && isSelected) {
+                return null;
+              }
+
               return (
                 <g
                   key={shot.id || `shot-${idx}`}
-                  style={readOnly && onSelectShot ? { cursor: 'pointer' } : undefined}
+                  className={isEditInteractive ? 'pitch-shot-marker is-editable' : 'pitch-shot-marker'}
+                  style={isInteractive ? { cursor: 'pointer' } : undefined}
                   onClick={
-                    readOnly && onSelectShot
+                    isInteractive
                       ? (e) => {
                           e.stopPropagation();
+                          if (didGestureRef.current) {
+                            didGestureRef.current = false;
+                            return;
+                          }
                           onSelectShot(shot);
                         }
                       : undefined
                   }
                 >
-                  {isSelected && (
+                  {isInteractive && (
                     <circle
                       cx={shot.pitch_x}
-                      cy={toSvgY(shot.pitch_y)}
-                      r={pinRadius + 1.4}
-                      fill="rgba(255,255,255,0.28)"
-                      stroke="#ffffff"
-                      strokeWidth="0.7"
+                      cy={cy}
+                      r="5.2"
+                      fill="transparent"
+                    />
+                  )}
+                  {(isEditInteractive || isSelected) && (
+                    <circle
+                      cx={shot.pitch_x}
+                      cy={cy}
+                      r={isSelected ? pinRadius + 1.4 : '3.3'}
+                      fill={isSelected ? 'rgba(255, 255, 255, 0.32)' : 'rgba(255, 255, 255, 0.16)'}
+                      stroke={isSelected ? '#ffffff' : 'rgba(255, 255, 255, 0.7)'}
+                      strokeWidth={isSelected ? '0.75' : '0.45'}
                     />
                   )}
                   <circle
                     cx={shot.pitch_x}
-                    cy={toSvgY(shot.pitch_y)}
+                    cy={cy}
                     r={pinRadius}
                     fill={color}
                     stroke="#ffffff"
                     strokeWidth={isSelected ? '0.85' : '0.6'}
-                    opacity="0.92"
+                    opacity={editMode && selectedShotId && !isSelected ? '0.55' : '0.92'}
                   />
                 </g>
               );
