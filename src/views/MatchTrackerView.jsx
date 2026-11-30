@@ -12,6 +12,7 @@ import {
 } from '../utils/timelineUtils';
 import { parseTournament, getTournamentAvailablePlayers } from '../utils/tournamentUtils';
 import { FEATURE_KEYS, isFeatureEnabled, getDCHistoryMatches } from '../utils/featureFlags';
+import { summarizeShots } from '../utils/shotAnalytics';
 import {
   DEFAULT_COLUMN_ORDER,
   getTrackerColumnOrder,
@@ -50,6 +51,7 @@ export default function MatchTrackerView({
   setActiveMatchId,
   allGoalEvents,
   setAllGoalEvents,
+  setAllAttemptEvents,
   returnToTournament,
   setReturnToTournament,
   setActiveTournamentName
@@ -548,6 +550,7 @@ export default function MatchTrackerView({
         const { data, error } = await supabase.from('attempt_events').insert([payload]).select().single();
         if (!error && data) {
           setAttemptEvents((prev) => [...prev, data]);
+          if (setAllAttemptEvents) setAllAttemptEvents((prev) => [...(prev || []), data]);
         }
       } catch (err) {
         console.warn('Could not insert attempt_event:', err);
@@ -579,7 +582,7 @@ export default function MatchTrackerView({
         .order('created_at', { ascending: false })
         .limit(1);
 
-      if (data && data.length > 0) {
+        if (data && data.length > 0) {
         await supabase.from('attempt_events').delete().eq('id', data[0].id);
         setAttemptEvents((prev) => {
           const idx = [...prev].reverse().findIndex((e) => e.id === data[0].id);
@@ -587,6 +590,9 @@ export default function MatchTrackerView({
           const actualIdx = prev.length - 1 - idx;
           return prev.filter((_, i) => i !== actualIdx);
         });
+        if (setAllAttemptEvents) {
+          setAllAttemptEvents((prev) => (prev || []).filter((e) => e.id !== data[0].id));
+        }
       }
     } catch (err) {
       console.warn('Could not delete from attempt_events:', err);
@@ -1072,6 +1078,7 @@ export default function MatchTrackerView({
         const { data: attemptEvt } = await supabase.from('attempt_events').insert([attemptPayload]).select().single();
         if (attemptEvt) {
           setAttemptEvents((prev) => [...prev, attemptEvt]);
+          if (setAllAttemptEvents) setAllAttemptEvents((prev) => [...(prev || []), attemptEvt]);
         }
       } catch (err) {
         console.warn('Could not insert scored attempt_event:', err);
@@ -4171,13 +4178,22 @@ export default function MatchTrackerView({
                   )}
 
                   {/* 3. Shot Pitch Map Section */}
-                  {showShotPitchMap && (
+                  {showShotPitchMap && (() => {
+                    const liveShotSummary = summarizeShots(
+                      _attemptEvents.map((e) => ({ ...e, match_variant: activeMatch.match_variant || '7-a-side' }))
+                    );
+                    return (
                     <section className="unified-section unified-shot-section">
                       <div className="unified-section-header">
                         <div className="unified-section-title">
                           <Crosshair size={16} style={{ color: '#ea580c' }} />
                           <span>Shot Tracker</span>
                           <span className="unified-section-badge shot">{totalAttempts}</span>
+                          {liveShotSummary.totalXG !== null && (
+                            <span className="unified-section-badge" style={{ background: 'rgba(124, 58, 237, 0.14)', color: '#7c3aed' }}>
+                              xG {liveShotSummary.totalXG.toFixed(2)}
+                            </span>
+                          )}
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
                           {unifiedShotDraft && (
@@ -4355,7 +4371,8 @@ export default function MatchTrackerView({
                         )}
                       </div>
                     </section>
-                  )}
+                    );
+                  })()}
                 </div>
               </div>
             </div>

@@ -45,6 +45,8 @@ export default function PitchShotMap({
   existingShots = [],
   defaultScope = 'attacking',
   allowFullScroll = false,
+  readOnly = false,
+  scaleByXG = false,
   editMode = false,
   selectedShotId = null,
   onSelectShot = null,
@@ -252,6 +254,7 @@ export default function PitchShotMap({
   };
 
   const handlePointerSelect = (e) => {
+    if (readOnly) return;
     if (didGestureRef.current) {
       didGestureRef.current = false;
       return;
@@ -344,11 +347,13 @@ export default function PitchShotMap({
             ? 'Tap anywhere on the pitch to move this shot'
             : editMode
               ? 'Edit mode — tap a shot marker to edit or remove'
-              : value
-                ? `X ${value.x}% · Y ${value.y}%`
-                : zoom > 1
-                  ? 'Tap to mark shot · Drag with 1 finger to pan'
-                  : 'Tap pitch to mark shot · Pinch to zoom'}
+              : readOnly
+                ? (onSelectShot ? 'Tap any shot pin for details · Pinch to zoom' : 'Pinch to zoom')
+                : value
+                  ? `X ${value.x}% · Y ${value.y}%`
+                  : zoom > 1
+                    ? 'Tap to mark shot · Drag with 1 finger to pan'
+                    : 'Tap pitch to mark shot · Pinch to zoom'}
         </span>
       </div>
 
@@ -473,8 +478,15 @@ export default function PitchShotMap({
             .map((shot, idx) => {
               const color = RESULT_COLOURS[shot.result] || '#ffffff';
               const isSelected = selectedShotId != null && String(shot.id) === String(selectedShotId);
-              const isInteractive = editMode && !isRepositioning && typeof onSelectShot === 'function';
+              const isEditInteractive = editMode && !isRepositioning && typeof onSelectShot === 'function';
+              const isInteractive = (isEditInteractive || readOnly) && typeof onSelectShot === 'function';
               const cy = toSvgY(shot.pitch_y);
+              const baseRadius = scaleByXG && typeof shot.xg === 'number'
+                ? 1.45 + Math.min(shot.xg, 0.7) * 2.1
+                : isEditInteractive
+                  ? 2.2
+                  : 1.9;
+              const pinRadius = isSelected ? baseRadius + 0.5 : baseRadius;
 
               if (isRepositioning && isSelected) {
                 return null;
@@ -483,7 +495,8 @@ export default function PitchShotMap({
               return (
                 <g
                   key={shot.id || `shot-${idx}`}
-                  className={isInteractive ? 'pitch-shot-marker is-editable' : 'pitch-shot-marker'}
+                  className={isEditInteractive ? 'pitch-shot-marker is-editable' : 'pitch-shot-marker'}
+                  style={isInteractive ? { cursor: 'pointer' } : undefined}
                   onClick={
                     isInteractive
                       ? (e) => {
@@ -505,20 +518,20 @@ export default function PitchShotMap({
                       fill="transparent"
                     />
                   )}
-                  {(isInteractive || isSelected) && (
+                  {(isEditInteractive || isSelected) && (
                     <circle
                       cx={shot.pitch_x}
                       cy={cy}
-                      r={isSelected ? '4.2' : '3.3'}
-                      fill={isSelected ? 'rgba(255, 255, 255, 0.35)' : 'rgba(255, 255, 255, 0.16)'}
+                      r={isSelected ? pinRadius + 1.4 : '3.3'}
+                      fill={isSelected ? 'rgba(255, 255, 255, 0.32)' : 'rgba(255, 255, 255, 0.16)'}
                       stroke={isSelected ? '#ffffff' : 'rgba(255, 255, 255, 0.7)'}
-                      strokeWidth={isSelected ? '0.8' : '0.45'}
+                      strokeWidth={isSelected ? '0.75' : '0.45'}
                     />
                   )}
                   <circle
                     cx={shot.pitch_x}
                     cy={cy}
-                    r={isSelected ? '2.4' : isInteractive ? '2.2' : '1.9'}
+                    r={pinRadius}
                     fill={color}
                     stroke="#ffffff"
                     strokeWidth={isSelected ? '0.85' : '0.6'}

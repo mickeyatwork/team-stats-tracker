@@ -1,6 +1,8 @@
 import { useState, useMemo, useEffect, Fragment } from 'react';
 import { Target, Award, Shield, Trophy, Activity, Flame, ArrowUpDown, ChevronUp, ChevronDown, Zap, Heart, X, TrendingUp, Crosshair, ShieldCheck, CheckSquare, Filter } from 'lucide-react';
 import TopNav from '../components/TopNav';
+import PitchShotMap from '../components/PitchShotMap';
+import { calculateShotXG, classifyShotZone, getShotGeometry, summarizeShots, ZONE_LABELS } from '../utils/shotAnalytics';
 import {
   FEATURE_KEYS,
   isFeatureEnabled,
@@ -19,14 +21,17 @@ export default function StatsView({
   onAddNewTeam,
   setCurrentView,
   goalEvents = [],
+  attemptEvents = [],
   allSeasonsMatches = [],
   allSeasonsSquad = [],
-  allSeasonsGoalEvents = []
+  allSeasonsGoalEvents = [],
+  allSeasonsAttemptEvents = []
 }) {
   // Feature switches (Admin configurable per team)
   const showMatchDynamics = isFeatureEnabled(teamInfo, FEATURE_KEYS.MATCH_DYNAMICS);
   const showEfficiencyRating = isFeatureEnabled(teamInfo, FEATURE_KEYS.EFFICIENCY_RATING);
   const showAttempts = isFeatureEnabled(teamInfo, FEATURE_KEYS.ATTEMPTS);
+  const showShotPitchMap = showAttempts && isFeatureEnabled(teamInfo, FEATURE_KEYS.SHOT_PITCH_MAP);
   const showDC = isFeatureEnabled(teamInfo, FEATURE_KEYS.DEFENSIVE_CONTRIBUTIONS);
   const showPerformancePoints = isFeatureEnabled(teamInfo, FEATURE_KEYS.PERFORMANCE_POINTS);
   const perfWeights = getPerformanceWeights(teamInfo);
@@ -37,12 +42,13 @@ export default function StatsView({
 
   // Unify squad, matches, and goalEvents when viewing All Time (All Seasons)
   // so players carried over across multiple season IDs aggregate into a single record
-  const { activePoolMatches, activePoolSquad, activePoolGoalEvents } = useMemo(() => {
+  const { activePoolMatches, activePoolSquad, activePoolGoalEvents, activePoolAttemptEvents } = useMemo(() => {
     if (seasonScope !== 'ALL_TIME') {
       return {
         activePoolMatches: matches.filter((m) => m.status !== 'scheduled'),
         activePoolSquad: squad,
-        activePoolGoalEvents: goalEvents
+        activePoolGoalEvents: goalEvents,
+        activePoolAttemptEvents: attemptEvents
       };
     }
 
@@ -50,6 +56,7 @@ export default function StatsView({
     const rawSourceMatches = allSeasonsMatches.length > 0 ? allSeasonsMatches : matches;
     const sourceMatches = rawSourceMatches.filter((m) => m.status !== 'scheduled');
     const sourceEvents = allSeasonsGoalEvents.length > 0 ? allSeasonsGoalEvents : goalEvents;
+    const sourceAttempts = allSeasonsAttemptEvents.length > 0 ? allSeasonsAttemptEvents : attemptEvents;
 
     // Build canonical player map by normalized name, preferring current season's player record first
     const canonicalByName = new Map();
@@ -118,12 +125,18 @@ export default function StatsView({
       assister_id: e.assister_id && playerIdMap.has(e.assister_id) ? playerIdMap.get(e.assister_id) : e.assister_id
     }));
 
+    const remappedAttempts = sourceAttempts.map((e) => ({
+      ...e,
+      player_id: e.player_id && playerIdMap.has(e.player_id) ? playerIdMap.get(e.player_id) : e.player_id
+    }));
+
     return {
       activePoolMatches: remappedMatches,
       activePoolSquad: unifiedSquad,
-      activePoolGoalEvents: remappedEvents
+      activePoolGoalEvents: remappedEvents,
+      activePoolAttemptEvents: remappedAttempts
     };
-  }, [seasonScope, matches, squad, goalEvents, allSeasonsMatches, allSeasonsSquad, allSeasonsGoalEvents]);
+  }, [seasonScope, matches, squad, goalEvents, attemptEvents, allSeasonsMatches, allSeasonsSquad, allSeasonsGoalEvents, allSeasonsAttemptEvents]);
 
   // Sort state for squad breakdown table
   const [sortField, setSortField] = useState('ga'); // default sort by G+A
@@ -138,6 +151,11 @@ export default function StatsView({
   const [isFormExpanded, setIsFormExpanded] = useState(false); // Collapsed to top 5 by default
 
   // State for expanded leaderboard modal
+  const [activeStatsTab, setActiveStatsTab] = useState('overview'); // 'overview' | 'squad' | 'shots' | 'dynamics'
+  const [shotFilterPlayer, setShotFilterPlayer] = useState('ALL');
+  const [shotFilterResult, setShotFilterResult] = useState('ALL');
+  const [shotFilterMatch, setShotFilterMatch] = useState('ALL');
+  const [selectedShot, setSelectedShot] = useState(null);
   const [expandedLeaderboard, setExpandedLeaderboard] = useState(null);
 
   // Competition, Tournament & Custom Match Selection filtering
@@ -362,7 +380,21 @@ export default function StatsView({
       }
     });
 
+    const filteredMatchIdSet = new Set(filteredMatches.map((m) => String(m.id)));
+    const matchVariantByMatchId = new Map(
+      filteredMatches.map((m) => [String(m.id), m.match_variant || '7-a-side'])
+    );
+    const attemptsByPlayer = {};
+    activePoolAttemptEvents.forEach((evt) => {
+      if (!filteredMatchIdSet.has(String(evt.match_id))) return;
+      const pid = String(evt.player_id || '');
+      if (!pid) return;
+      if (!attemptsByPlayer[pid]) attemptsByPlayer[pid] = [];
+      attemptsByPlayer[pid].push(evt);
+    });
+
     const playerList = Object.values(playerAgg).map((p) => {
+      const pShotSummary = summarizeShots(attemptsByPlayer[String(p.id)] || [], matchVariantByMatchId);
       const gPerGame = p.appearances > 0 ? p.goals / p.appearances : 0;
       const aPerGame = p.appearances > 0 ? p.assists / p.appearances : 0;
       const gaPerGame = p.appearances > 0 ? (p.goals + p.assists) / p.appearances : 0;
@@ -390,7 +422,15 @@ export default function StatsView({
         consistencyRate,
         conversionRate,
         performancePoints,
-        pointsPerGame
+        pointsPerGame,
+        shotAccuracyPct: pShotSummary.total > 0 ? pShotSummary.accuracyPct : null,
+        shotOnTarget: pShotSummary.onTarget,
+        shotEventTotal: pShotSummary.total,
+        shotInsideBoxPct: pShotSummary.insideBoxPct,
+        shotMappedCount: pShotSummary.mappedCount,
+        totalXG: pShotSummary.totalXG,
+        xgPerShot: pShotSummary.xgPerShot,
+        xgDiff: pShotSummary.xgDiff
       };
     });
 
@@ -443,7 +483,36 @@ export default function StatsView({
       fullCleanSheets,
       fullInvolvements
     };
-  }, [filteredMatches, activePoolSquad, perfWeights]);
+  }, [filteredMatches, activePoolSquad, activePoolAttemptEvents, perfWeights]);
+
+  const { filteredShots, shotSummary } = useMemo(() => {
+    const matchIdSet = new Set(filteredMatches.map((m) => String(m.id)));
+    const matchVariantByMatchId = new Map(
+      filteredMatches.map((m) => [String(m.id), m.match_variant || '7-a-side'])
+    );
+    const pool = activePoolAttemptEvents.filter((e) => matchIdSet.has(String(e.match_id)));
+    const filtered = pool
+      .filter((evt) => {
+        if (shotFilterPlayer !== 'ALL' && String(evt.player_id) !== String(shotFilterPlayer)) return false;
+        if (shotFilterMatch !== 'ALL' && String(evt.match_id) !== String(shotFilterMatch)) return false;
+        if (shotFilterResult === 'on_target') {
+          return evt.result === 'scored' || evt.result === 'saved';
+        }
+        if (shotFilterResult !== 'ALL' && evt.result !== shotFilterResult) return false;
+        return true;
+      })
+      .map((evt) => {
+        const variant = matchVariantByMatchId.get(String(evt.match_id)) || '7-a-side';
+        return {
+          ...evt,
+          xg: calculateShotXG(evt.pitch_x, evt.pitch_y, variant)
+        };
+      });
+    return {
+      filteredShots: filtered,
+      shotSummary: summarizeShots(filtered, matchVariantByMatchId)
+    };
+  }, [filteredMatches, activePoolAttemptEvents, shotFilterPlayer, shotFilterMatch, shotFilterResult]);
 
   const { topCombinations, fullCombinations } = useMemo(() => {
     const combos = {};
@@ -516,6 +585,22 @@ export default function StatsView({
           }
           valA = a.goals;
           valB = b.goals;
+          break;
+        case 'accuracy':
+          valA = a.shotAccuracyPct ?? -1;
+          valB = b.shotAccuracyPct ?? -1;
+          break;
+        case 'boxPct':
+          valA = a.shotInsideBoxPct ?? -1;
+          valB = b.shotInsideBoxPct ?? -1;
+          break;
+        case 'xg':
+          valA = a.totalXG ?? -1;
+          valB = b.totalXG ?? -1;
+          break;
+        case 'xgDiff':
+          valA = a.xgDiff ?? -999;
+          valB = b.xgDiff ?? -999;
           break;
         case 'points':
           valA = tableMode === 'per_game' ? a.pointsPerGame : a.performancePoints;
@@ -1309,6 +1394,41 @@ export default function StatsView({
           </div>
         )}
 
+        {/* Stats Sub-Navigation Tabs */}
+        <div className="stats-subtabs" role="tablist" aria-label="Stats sections">
+          {[
+            { id: 'overview', label: 'Overview', visible: true },
+            { id: 'squad', label: 'Squad', visible: true },
+            { id: 'shots', label: 'Shots', visible: showShotPitchMap },
+            { id: 'dynamics', label: 'Dynamics', visible: showMatchDynamics || topCombinations.length > 0 }
+          ]
+            .filter((t) => t.visible)
+            .map((tab) => {
+              const effectiveTab =
+                (activeStatsTab === 'shots' && !showShotPitchMap) ||
+                (activeStatsTab === 'dynamics' && !showMatchDynamics && topCombinations.length === 0)
+                  ? 'overview'
+                  : activeStatsTab;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveTab === tab.id}
+                  className={`stats-subtab-btn ${effectiveTab === tab.id ? 'active' : ''}`}
+                  onClick={() => setActiveStatsTab(tab.id)}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+        </div>
+
+        {/* Overview Tab: Key Metrics, Recent Form & Leaderboards */}
+        {((activeStatsTab === 'overview') ||
+          (activeStatsTab === 'shots' && !showShotPitchMap) ||
+          (activeStatsTab === 'dynamics' && !showMatchDynamics && topCombinations.length === 0)) && (
+          <>
         {/* Key Metrics Grid */}
         <div className="stats-grid">
           <div className="stat-card">
@@ -1721,7 +1841,12 @@ export default function StatsView({
             </div>
           </div>
         </div>
+          </>
+        )}
 
+        {/* Dynamics Tab: Top Combinations, Match Dynamics & Milestones */}
+        {activeStatsTab === 'dynamics' && (showMatchDynamics || topCombinations.length > 0) && (
+          <>
         {/* Top Combinations */}
         {topCombinations.length > 0 && (
           <div className="card mt-4" onClick={() => setExpandedLeaderboard('combinations')} style={{ cursor: 'pointer', position: 'relative' }}>
@@ -2019,7 +2144,270 @@ export default function StatsView({
             </div>
           </div>
         )}
+          </>
+        )}
 
+        {/* Shots Tab: Shot Map & Breakdown */}
+        {activeStatsTab === 'shots' && showShotPitchMap && (
+          <>
+        {/* Shot Map & Breakdown (Phase 1: Spatial Zones & Accuracy) */}
+        {showShotPitchMap && (
+          <div className="card shot-analytics-card">
+            <div className="flex-between mb-3" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <Crosshair size={18} color="#ea580c" />
+                <div>
+                  <h2 className="title-md" style={{ margin: 0 }}>Shot Map &amp; Breakdown</h2>
+                  <span style={{ fontSize: '0.74rem', color: 'var(--color-text-muted)', fontWeight: 600 }}>
+                    {shotSummary.mappedCount} of {shotSummary.total} recorded shots mapped
+                  </span>
+                </div>
+              </div>
+              {(shotFilterPlayer !== 'ALL' || shotFilterResult !== 'ALL' || shotFilterMatch !== 'ALL') && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ padding: '0.3rem 0.65rem', fontSize: '0.75rem' }}
+                  onClick={() => {
+                    setShotFilterPlayer('ALL');
+                    setShotFilterResult('ALL');
+                    setShotFilterMatch('ALL');
+                    setSelectedShot(null);
+                  }}
+                >
+                  Reset Filters
+                </button>
+              )}
+            </div>
+
+            <div className="shot-analytics-filters">
+              <select
+                className="input select"
+                value={shotFilterPlayer}
+                onChange={(e) => {
+                  setShotFilterPlayer(e.target.value);
+                  setSelectedShot(null);
+                }}
+                aria-label="Filter shots by player"
+              >
+                <option value="ALL">All Players</option>
+                {statsSummary.playerList
+                  .filter((p) => p.shotEventTotal > 0 || p.attempts > 0)
+                  .sort((a, b) => b.shotEventTotal - a.shotEventTotal || a.name.localeCompare(b.name))
+                  .map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+              </select>
+
+              <select
+                className="input select"
+                value={shotFilterResult}
+                onChange={(e) => {
+                  setShotFilterResult(e.target.value);
+                  setSelectedShot(null);
+                }}
+                aria-label="Filter shots by outcome"
+              >
+                <option value="ALL">All Attempts</option>
+                <option value="scored">Goals Only</option>
+                <option value="on_target">On Target (Goals + Saved)</option>
+                <option value="saved">Saved</option>
+                <option value="missed">Missed (Off Target)</option>
+                <option value="blocked">Blocked</option>
+              </select>
+
+              <select
+                className="input select"
+                value={shotFilterMatch}
+                onChange={(e) => {
+                  setShotFilterMatch(e.target.value);
+                  setSelectedShot(null);
+                }}
+                aria-label="Filter shots by match"
+              >
+                <option value="ALL">All Matches ({filteredMatches.length})</option>
+                {filteredMatches.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    vs {m.opponent || 'Opponent'} ({m.date || 'No date'})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className={`shot-analytics-kpis ${shotFilterResult === 'ALL' ? 'is-three-cols' : ''}`}>
+              <div className="shot-kpi-box">
+                <div className="shot-kpi-label">Shots</div>
+                <div className="shot-kpi-value">{shotSummary.total}</div>
+                <div className="shot-kpi-sub">{shotSummary.mappedCount} mapped</div>
+              </div>
+              <div className="shot-kpi-box">
+                <div className="shot-kpi-label">Goals</div>
+                <div className="shot-kpi-value" style={{ color: '#16a34a' }}>{shotSummary.scored}</div>
+                <div className="shot-kpi-sub" style={{ display: 'flex', flexDirection: 'column', gap: '0.08rem', marginTop: '0.15rem' }}>
+                  <span>{shotSummary.saved} saved</span>
+                  <span>{shotSummary.missed} missed</span>
+                  <span>{shotSummary.blocked} blocked</span>
+                </div>
+              </div>
+              {shotFilterResult === 'ALL' && (
+                <div className="shot-kpi-box">
+                  <div className="shot-kpi-label">On Target</div>
+                  <div className="shot-kpi-value" style={{ color: '#0891b2' }}>
+                    {shotSummary.total > 0 ? `${shotSummary.accuracyPct}%` : '—'}
+                  </div>
+                  <div className="shot-kpi-sub">{shotSummary.onTarget} on target</div>
+                </div>
+              )}
+              <div className="shot-kpi-box">
+                <div className="shot-kpi-label">Inside Box %</div>
+                <div className="shot-kpi-value" style={{ color: '#ea580c' }}>
+                  {shotSummary.insideBoxPct !== null ? `${shotSummary.insideBoxPct}%` : '—'}
+                </div>
+                <div className="shot-kpi-sub">
+                  {shotSummary.insideBoxCount} in · {shotSummary.outsideBoxCount} out
+                </div>
+              </div>
+              <div className="shot-kpi-box">
+                <div className="shot-kpi-label">Expected Goals (xG)</div>
+                <div className="shot-kpi-value" style={{ color: '#7c3aed' }}>
+                  {shotSummary.totalXG !== null ? shotSummary.totalXG.toFixed(2) : '—'}
+                </div>
+                <div className="shot-kpi-sub">
+                  {shotSummary.xgPerShot !== null ? `${shotSummary.xgPerShot.toFixed(2)} xG/shot` : 'Needs mapped shots'}
+                </div>
+              </div>
+              {shotFilterResult === 'ALL' && (
+                <div className="shot-kpi-box">
+                  <div className="shot-kpi-label">G − xG</div>
+                  <div
+                    className="shot-kpi-value"
+                    style={{
+                      color: shotSummary.xgDiff === null
+                        ? 'var(--color-text-main)'
+                        : shotSummary.xgDiff >= 0
+                          ? '#16a34a'
+                          : '#d97706'
+                    }}
+                  >
+                    {shotSummary.xgDiff !== null
+                      ? `${shotSummary.xgDiff >= 0 ? '+' : ''}${shotSummary.xgDiff.toFixed(2)}`
+                      : '—'}
+                  </div>
+                  <div className="shot-kpi-sub">
+                    {shotSummary.mappedScored} goals on {shotSummary.mappedCount} mapped
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="shot-breakdown-panel">
+              <div>
+                <div className="shot-kpi-label mb-2">Shot Zones (Mapped)</div>
+                {shotSummary.mappedCount === 0 ? (
+                  <div className="dynamics-stat-empty">No mapped shot coordinates yet</div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                    {Object.entries(ZONE_LABELS).map(([key, label]) => {
+                      const z = shotSummary.zones[key] || { total: 0, scored: 0 };
+                      const pct = Math.round((z.total / shotSummary.mappedCount) * 100);
+                      return (
+                        <div key={key} className="shot-zone-row">
+                          <div className="shot-zone-meta">
+                            <span>{label}</span>
+                            <span>{z.total} ({pct}%){z.scored > 0 ? ` · ${z.scored}G` : ''}</span>
+                          </div>
+                          <div className="shot-zone-track">
+                            <div className="shot-zone-fill" style={{ width: `${pct}%` }} />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <div className="shot-kpi-label mb-2">Channels (Left / Center / Right)</div>
+                {shotSummary.mappedCount === 0 ? (
+                  <div className="dynamics-stat-empty">No mapped shot coordinates yet</div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                    {[
+                      { key: 'left', label: 'Left Channel' },
+                      { key: 'center', label: 'Central' },
+                      { key: 'right', label: 'Right Channel' }
+                    ].map(({ key, label }) => {
+                      const ch = shotSummary.channels[key] || { total: 0, scored: 0 };
+                      const pct = Math.round((ch.total / shotSummary.mappedCount) * 100);
+                      return (
+                        <div key={key} className="shot-zone-row">
+                          <div className="shot-zone-meta">
+                            <span>{label}</span>
+                            <span>{ch.total} ({pct}%){ch.scored > 0 ? ` · ${ch.scored}G` : ''}</span>
+                          </div>
+                          <div className="shot-zone-track">
+                            <div className="shot-zone-fill" style={{ width: `${pct}%`, background: 'linear-gradient(90deg, #0891b2 0%, #06b6d4 100%)' }} />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="shot-pitch-section">
+              <PitchShotMap
+                readOnly
+                allowFullScroll
+                scaleByXG
+                defaultScope="attacking"
+                existingShots={filteredShots}
+                selectedShotId={selectedShot?.id ?? null}
+                onSelectShot={setSelectedShot}
+              />
+              {selectedShot && (() => {
+                const shooter = activePoolSquad.find((p) => String(p.id) === String(selectedShot.player_id));
+                const match = filteredMatches.find((m) => String(m.id) === String(selectedShot.match_id));
+                const zoneKey = classifyShotZone(selectedShot.pitch_x, selectedShot.pitch_y);
+                const geom = getShotGeometry(
+                  selectedShot.pitch_x,
+                  selectedShot.pitch_y,
+                  match?.match_variant || '7-a-side'
+                );
+                return (
+                  <div className="shot-selected-pill">
+                    <div>
+                      <strong>{shooter?.name || 'Unknown'}</strong>
+                      {' · '}
+                      <span style={{ textTransform: 'capitalize', fontWeight: 700 }}>{selectedShot.result}</span>
+                      {typeof selectedShot.xg === 'number' && ` · xG ${selectedShot.xg.toFixed(2)}`}
+                      {geom && ` · ${geom.distanceMeters}m`}
+                      {zoneKey && ` · ${ZONE_LABELS[zoneKey]}`}
+                      {match && ` · vs ${match.opponent || 'Opponent'}`}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-icon"
+                      onClick={() => setSelectedShot(null)}
+                      aria-label="Clear selected shot"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                );
+              })()}
+            </div>
+          </div>
+        )}
+          </>
+        )}
+
+        {/* Squad Tab: Full Player Breakdown Table */}
+        {activeStatsTab === 'squad' && (
+          <>
         {/* Full Player Breakdown Table */}
         <div className="card mt-4" style={{ padding: 0, overflow: 'hidden' }}>
           <div className="flex-between" style={{ padding: '1rem', borderBottom: '1px solid var(--color-border)', flexWrap: 'wrap', gap: '0.5rem' }}>
@@ -2139,6 +2527,30 @@ export default function StatsView({
                           Conv {renderSortIndicator('conversion')}
                         </div>
                       </th>
+                      {showShotPitchMap && (
+                        <>
+                          <th onClick={() => handleSort('accuracy')} style={{ cursor: 'pointer', textAlign: 'center' }} title="Shot Accuracy % (Goals + Saved / Recorded shot events)">
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', whiteSpace: 'nowrap' }}>
+                              On Tgt% {renderSortIndicator('accuracy')}
+                            </div>
+                          </th>
+                          <th onClick={() => handleSort('boxPct')} style={{ cursor: 'pointer', textAlign: 'center' }} title="Percentage of mapped shots taken inside the 18-yard box">
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', whiteSpace: 'nowrap' }}>
+                              Box% {renderSortIndicator('boxPct')}
+                            </div>
+                          </th>
+                          <th onClick={() => handleSort('xg')} style={{ cursor: 'pointer', textAlign: 'center' }} title="Expected Goals (xG) from mapped shot positions">
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', whiteSpace: 'nowrap' }}>
+                              xG {renderSortIndicator('xg')}
+                            </div>
+                          </th>
+                          <th onClick={() => handleSort('xgDiff')} style={{ cursor: 'pointer', textAlign: 'center' }} title="Goals minus Expected Goals (G - xG) on mapped shots">
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', whiteSpace: 'nowrap' }}>
+                              G−xG {renderSortIndicator('xgDiff')}
+                            </div>
+                          </th>
+                        </>
+                      )}
                     </>
                   )}
                   {showPerformancePoints && (
@@ -2211,6 +2623,26 @@ export default function StatsView({
                           <td style={{ textAlign: 'center', fontWeight: p.conversionRate > 0 ? 700 : 400, color: p.conversionRate >= 30 ? '#10b981' : 'inherit' }}>
                             {p.attempts > 0 ? `${p.conversionRate}%` : '-'}
                           </td>
+                          {showShotPitchMap && (
+                            <>
+                              <td style={{ textAlign: 'center', fontWeight: p.shotAccuracyPct !== null ? 700 : 400, color: p.shotAccuracyPct >= 50 ? '#0891b2' : 'inherit' }}>
+                                {p.shotAccuracyPct !== null ? `${p.shotAccuracyPct}%` : '-'}
+                              </td>
+                              <td style={{ textAlign: 'center', fontWeight: p.shotInsideBoxPct !== null ? 700 : 400 }}>
+                                {p.shotInsideBoxPct !== null ? `${p.shotInsideBoxPct}%` : '-'}
+                              </td>
+                              <td style={{ textAlign: 'center', fontWeight: p.totalXG !== null ? 700 : 400, color: p.totalXG !== null ? '#7c3aed' : 'inherit' }}>
+                                {p.totalXG !== null ? p.totalXG.toFixed(2) : '-'}
+                              </td>
+                              <td style={{
+                                textAlign: 'center',
+                                fontWeight: p.xgDiff !== null ? 700 : 400,
+                                color: p.xgDiff === null ? 'inherit' : p.xgDiff >= 0 ? '#16a34a' : '#d97706'
+                              }}>
+                                {p.xgDiff !== null ? `${p.xgDiff >= 0 ? '+' : ''}${p.xgDiff.toFixed(2)}` : '-'}
+                              </td>
+                            </>
+                          )}
                         </>
                       )}
                       {showPerformancePoints && (
@@ -2223,7 +2655,7 @@ export default function StatsView({
                 })}
                 {displayedSquadPlayers.length === 0 && (
                   <tr>
-                    <td colSpan={(teamInfo.hide_positions ? 7 : 8) + (showEfficiencyRating ? 1 : 0) + (showAttempts ? 2 : 0) + (showDC ? 1 : 0) + (showPerformancePoints ? 1 : 0)} style={{ textAlign: 'center', padding: '1.5rem', color: 'var(--color-text-muted)' }}>
+                    <td colSpan={(teamInfo.hide_positions ? 7 : 8) + (showEfficiencyRating ? 1 : 0) + (showAttempts ? 2 : 0) + (showShotPitchMap ? 4 : 0) + (showDC ? 1 : 0) + (showPerformancePoints ? 1 : 0)} style={{ textAlign: 'center', padding: '1.5rem', color: 'var(--color-text-muted)' }}>
                       {zeroAppsCount > 0
                         ? 'No players with appearances in the selected matches.'
                         : 'No squad stats available yet.'}
@@ -2254,6 +2686,8 @@ export default function StatsView({
             </div>
           )}
         </div>
+          </>
+        )}
       </div>
 
       {/* Expanded Leaderboard Modal */}
