@@ -5,7 +5,10 @@ import ConfirmDialog from '../components/ConfirmDialog';
 import PitchShotMap from '../components/PitchShotMap';
 import { supabase } from '../supabaseClient';
 import {
+  buildTimelineDisplayItems,
   computeTimelineWithScores,
+  isCupOrTournamentMatch,
+  PERIOD_SHORT_LABELS,
   reorderTimelineEvents,
   generateMissingTimelineEvents,
   resolveMatchTimelineEvents,
@@ -56,6 +59,7 @@ export default function MatchReportView({
   const [shotFilterPlayer, setShotFilterPlayer] = useState('ALL');
   const [shotFilterResult, setShotFilterResult] = useState('ALL');
   const [selectedShotId, setSelectedShotId] = useState(null);
+  const [shootoutEvents, setShootoutEvents] = useState([]);
   const [autoPopulating, setAutoPopulating] = useState(false);
   const reorderSaveTimerRef = useRef(null);
   
@@ -189,11 +193,29 @@ export default function MatchReportView({
         // attempt_events table may not exist
       }
     };
+    const fetchShootoutEvents = async () => {
+      try {
+        const { data, error } = await supabase
+          .from('penalty_shootout_events')
+          .select('*')
+          .eq('match_id', activeMatch.id)
+          .order('kick_order', { ascending: true })
+          .order('created_at', { ascending: true });
+        if (!error && Array.isArray(data)) {
+          setShootoutEvents(data);
+        } else {
+          setShootoutEvents([]);
+        }
+      } catch {
+        setShootoutEvents([]);
+      }
+    };
     setShotFilterPlayer('ALL');
     setShotFilterResult('ALL');
     setSelectedShotId(null);
     fetchGoalEvents();
     fetchAttemptEvents();
+    fetchShootoutEvents();
   }, [activeMatch?.id]);
 
   if (!activeMatch) return null;
@@ -323,6 +345,31 @@ export default function MatchReportView({
   const hasMissingGoals = goalEvents.length < expectedTotalGoals;
 
   const timelineItems = computeTimelineWithScores(goalEvents, activeMatch.opponent, squad);
+  const timelineDisplayItems = buildTimelineDisplayItems(timelineItems);
+  const allowedPeriods = isCupOrTournamentMatch(activeMatch) ? ['1H', '2H', 'ET1', 'ET2'] : ['1H', '2H'];
+  const shootoutTeamGoals = shootoutEvents.filter((k) => k.side === 'team' && k.result === 'scored').length;
+  const shootoutOppGoals = shootoutEvents.filter((k) => k.side === 'opponent' && k.result === 'scored').length;
+
+  const handleChangeGoalPeriod = async (eventId, nextPeriod) => {
+    const normalized = nextPeriod || null;
+    const nextEvents = goalEvents.map((e) =>
+      e.id === eventId ? { ...e, period: normalized } : e
+    );
+    setGoalEvents(nextEvents);
+    saveLocalTimelineEvents(activeMatch.id, nextEvents);
+    if (setAllGoalEvents) {
+      setAllGoalEvents((prev) =>
+        (prev || []).map((e) => (e.id === eventId ? { ...e, period: normalized } : e))
+      );
+    }
+    if (!String(eventId).startsWith('local-') && !String(eventId).startsWith('synthetic-')) {
+      try {
+        await supabase.from('goal_events').update({ period: normalized }).eq('id', eventId);
+      } catch (err) {
+        console.warn('Could not update goal_event period:', err);
+      }
+    }
+  };
 
   const saveReorderedEventsToDb = (eventsToSave) => {
     if (reorderSaveTimerRef.current) {
@@ -822,6 +869,14 @@ export default function MatchReportView({
             </div>
           </div>
 
+          {shootoutEvents.length > 0 && !activeMatch.hide_score && (
+            <div style={{ marginTop: '0.6rem' }}>
+              <span className="shootout-header-pill">
+                Penalties: {shootoutTeamGoals} – {shootoutOppGoals}
+              </span>
+            </div>
+          )}
+
           <div style={{ color: 'var(--color-text-muted)', fontSize: '0.875rem', marginTop: '1rem' }}>
             {new Date(activeMatch.date).toLocaleDateString('en-GB', {
               weekday: 'long', day: 'numeric', month: 'long', year: 'numeric'
@@ -954,7 +1009,16 @@ export default function MatchReportView({
             </div>
           ) : (
             <div className="timeline-list">
-              {timelineItems.map((item, index) => {
+              {timelineDisplayItems.map((entry) => {
+                if (entry.type === 'divider') {
+                  return (
+                    <div key={entry.key} className="timeline-period-divider" role="separator">
+                      <span>{entry.label}</span>
+                    </div>
+                  );
+                }
+                const item = entry.goal;
+                const index = entry.idx;
                 const isFirst = index === 0;
                 const isLast = index === timelineItems.length - 1;
                 const isLinkingAssist = linkingAssistEventId === item.id;
@@ -1056,6 +1120,17 @@ export default function MatchReportView({
 
                       {!isFinished && (
                         <div className="timeline-actions">
+                          <select
+                            className="timeline-period-select"
+                            value={item.period || '1H'}
+                            onChange={(e) => handleChangeGoalPeriod(item.id, e.target.value)}
+                            title="Change match period for this goal"
+                            aria-label="Goal period"
+                          >
+                            {allowedPeriods.map((p) => (
+                              <option key={p} value={p}>{PERIOD_SHORT_LABELS[p]}</option>
+                            ))}
+                          </select>
                           <button
                             className="btn-timeline-arrow"
                             onClick={() => handleMoveGoal(index, index - 1)}
@@ -1152,6 +1227,46 @@ export default function MatchReportView({
             </div>
           )}
         </div>
+
+        {/* Penalty Shootout Section (shown only if shootout kicks were recorded) */}
+        {shootoutEvents.length > 0 && (
+          <div className="card mb-4">
+            <div className="flex-between mb-3" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <Target size={18} color="#7c3aed" />
+                <div>
+                  <h3 className="title-md" style={{ margin: 0 }}>Penalty Shootout</h3>
+                  <span style={{ fontSize: '0.74rem', color: 'var(--color-text-muted)', fontWeight: 600 }}>
+                    {shootoutEvents.length} {shootoutEvents.length === 1 ? 'kick' : 'kicks'} recorded
+                  </span>
+                </div>
+              </div>
+              <span className="shootout-header-pill">
+                {teamInfo.name} {shootoutTeamGoals} – {shootoutOppGoals} {activeMatch.opponent || 'Opposition'}
+              </span>
+            </div>
+
+            <div className="shootout-kick-list">
+              {shootoutEvents.map((kick, idx) => {
+                const taker = kick.side === 'team'
+                  ? (squad.find((p) => String(p.id) === String(kick.player_id))?.name || 'Unknown Player')
+                  : (activeMatch.opponent || 'Opposition');
+                return (
+                  <div key={kick.id || idx} className="shootout-kick-row">
+                    <span className="match-shot-num">#{idx + 1}</span>
+                    <span className={`match-shot-badge ${kick.result}`}>
+                      {kick.result === 'scored' ? '⚽ Scored' : kick.result === 'saved' ? '🧤 Saved' : '❌ Missed'}
+                    </span>
+                    <span className="match-shot-player" style={{ flex: 1 }}>{taker}</span>
+                    <span style={{ fontSize: '0.7rem', color: 'var(--color-text-muted)', fontWeight: 600 }}>
+                      {kick.side === 'team' ? teamInfo.name : (activeMatch.opponent || 'Opponent')}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Match Shot Map & Chronological Shot Log */}
         {showShotPitchMap && enrichedShots.length > 0 && (

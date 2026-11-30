@@ -47,6 +47,7 @@ export default function PitchShotMap({
   allowFullScroll = false,
   readOnly = false,
   scaleByXG = false,
+  displayMode = 'pins', // 'pins' | 'heatmap' | 'zones'
   editMode = false,
   selectedShotId = null,
   onSelectShot = null,
@@ -348,7 +349,13 @@ export default function PitchShotMap({
             : editMode
               ? 'Edit mode — tap a shot marker to edit or remove'
               : readOnly
-                ? (onSelectShot ? 'Tap any shot pin for details · Pinch to zoom' : 'Pinch to zoom')
+                ? (displayMode === 'heatmap'
+                    ? 'Shot density heatmap · Pinch to zoom'
+                    : displayMode === 'zones'
+                      ? 'Shot distribution by zone · Pinch to zoom'
+                      : onSelectShot
+                        ? 'Tap any shot pin for details · Pinch to zoom'
+                        : 'Pinch to zoom')
                 : value
                   ? `X ${value.x}% · Y ${value.y}%`
                   : zoom > 1
@@ -377,6 +384,12 @@ export default function PitchShotMap({
             <clipPath id="pitch-field-clip">
               <rect x="0" y="0" width="100" height={PITCH_SVG_LENGTH} />
             </clipPath>
+            <radialGradient id="shot-heat-spot" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stopColor="#ef4444" stopOpacity="0.95" />
+              <stop offset="45%" stopColor="#f97316" stopOpacity="0.6" />
+              <stop offset="78%" stopColor="#facc15" stopOpacity="0.25" />
+              <stop offset="100%" stopColor="#facc15" stopOpacity="0" />
+            </radialGradient>
           </defs>
 
           {/* Grass background & alternating mowing stripes */}
@@ -472,10 +485,127 @@ export default function PitchShotMap({
             )}
           </g>
 
-          {/* Existing Match Shots */}
-          {existingShots
-            .filter((s) => typeof s.pitch_x === 'number' && typeof s.pitch_y === 'number')
-            .map((shot, idx) => {
+          {/* Existing Match Shots: Heatmap, Zones, or Pins */}
+          {(() => {
+            const mappedShots = existingShots.filter(
+              (s) => typeof s.pitch_x === 'number' && typeof s.pitch_y === 'number'
+            );
+
+            if (readOnly && displayMode === 'heatmap') {
+              const spotOpacity = Math.max(0.22, Math.min(0.65, 3.2 / Math.sqrt(Math.max(1, mappedShots.length))));
+              const selectedPin = selectedShotId != null
+                ? mappedShots.find((s) => String(s.id) === String(selectedShotId))
+                : null;
+              return (
+                <g pointerEvents="none">
+                  <g clipPath="url(#pitch-field-clip)">
+                    {mappedShots.map((shot, idx) => (
+                      <circle
+                        key={shot.id || `heat-${idx}`}
+                        cx={shot.pitch_x}
+                        cy={toSvgY(shot.pitch_y)}
+                        r="8.5"
+                        fill="url(#shot-heat-spot)"
+                        opacity={spotOpacity}
+                      />
+                    ))}
+                  </g>
+                  {selectedPin && (
+                    <g>
+                      <circle
+                        cx={selectedPin.pitch_x}
+                        cy={toSvgY(selectedPin.pitch_y)}
+                        r="4.2"
+                        fill="rgba(255,255,255,0.3)"
+                        stroke="#ffffff"
+                        strokeWidth="0.8"
+                      />
+                      <circle
+                        cx={selectedPin.pitch_x}
+                        cy={toSvgY(selectedPin.pitch_y)}
+                        r="2.2"
+                        fill={RESULT_COLOURS[selectedPin.result] || '#ffffff'}
+                        stroke="#ffffff"
+                        strokeWidth="0.85"
+                      />
+                    </g>
+                  )}
+                </g>
+              );
+            }
+
+            if (readOnly && displayMode === 'zones') {
+              const counts = {
+                six_yard: { total: 0, scored: 0 },
+                penalty_box: { total: 0, scored: 0 },
+                wide_left: { total: 0, scored: 0 },
+                wide_right: { total: 0, scored: 0 },
+                edge_of_box: { total: 0, scored: 0 },
+                long_range: { total: 0, scored: 0 },
+                own_half: { total: 0, scored: 0 }
+              };
+              mappedShots.forEach((s) => {
+                const { pitch_x: x, pitch_y: y, result } = s;
+                let key = 'long_range';
+                if (y > 50) key = 'own_half';
+                else if (y <= 5.3 && x >= 36.5 && x <= 63.5) key = 'six_yard';
+                else if (y <= 15.8 && x >= 20.4 && x <= 79.6) key = 'penalty_box';
+                else if (y <= 15.8 && x < 20.4) key = 'wide_left';
+                else if (y <= 15.8 && x > 79.6) key = 'wide_right';
+                else if (y <= 25 && x >= 20.4 && x <= 79.6) key = 'edge_of_box';
+                counts[key].total += 1;
+                if (result === 'scored') counts[key].scored += 1;
+              });
+              const totalMapped = Math.max(1, mappedShots.length);
+              const maxZone = Math.max(1, ...Object.values(counts).map((z) => z.total));
+              const zoneRects = [
+                { key: 'long_range', x: 0, y: 24.3, w: 100, h: 52.7, lx: 50, ly: 56 },
+                { key: 'edge_of_box', x: 20.4, y: 24.3, w: 59.2, h: 14.2, lx: 50, ly: 31.8 },
+                { key: 'wide_left', x: 0, y: 0, w: 20.4, h: 24.3, lx: 10.2, ly: 12.5 },
+                { key: 'wide_right', x: 79.6, y: 0, w: 20.4, h: 24.3, lx: 89.8, ly: 12.5 },
+                { key: 'penalty_box', x: 20.4, y: 0, w: 59.2, h: 24.3, lx: 50, ly: 16.8 },
+                { key: 'six_yard', x: 36.5, y: 0, w: 27, h: 8.1, lx: 50, ly: 4.8 },
+                ...(isFull || isDefensive
+                  ? [{ key: 'own_half', x: 0, y: 77, w: 100, h: 77, lx: 50, ly: 115 }]
+                  : [])
+              ];
+              return (
+                <g pointerEvents="none">
+                  {zoneRects.map((z) => {
+                    const stat = counts[z.key];
+                    const fillOpacity = stat.total > 0 ? 0.14 + (stat.total / maxZone) * 0.48 : 0.03;
+                    const pct = Math.round((stat.total / totalMapped) * 100);
+                    return (
+                      <g key={z.key}>
+                        <rect
+                          x={z.x}
+                          y={z.y}
+                          width={z.w}
+                          height={z.h}
+                          fill={stat.total > 0 ? `rgba(234, 88, 12, ${fillOpacity.toFixed(2)})` : 'rgba(255,255,255,0.02)'}
+                          stroke="rgba(255,255,255,0.32)"
+                          strokeWidth="0.35"
+                        />
+                        {stat.total > 0 && (
+                          <text
+                            x={z.lx}
+                            y={z.ly}
+                            textAnchor="middle"
+                            fill="#ffffff"
+                            fontSize={z.key === 'six_yard' || z.key === 'wide_left' || z.key === 'wide_right' ? '2.7' : '3.2'}
+                            fontWeight="800"
+                          >
+                            {stat.total} ({pct}%){stat.scored > 0 ? ` · ${stat.scored}G` : ''}
+                          </text>
+                        )}
+                      </g>
+                    );
+                  })}
+                </g>
+              );
+            }
+
+            return mappedShots.map((shot, idx) => {
               const color = RESULT_COLOURS[shot.result] || '#ffffff';
               const isSelected = selectedShotId != null && String(shot.id) === String(selectedShotId);
               const isEditInteractive = editMode && !isRepositioning && typeof onSelectShot === 'function';
@@ -539,7 +669,8 @@ export default function PitchShotMap({
                   />
                 </g>
               );
-            })}
+            });
+          })()}
 
           {/* Active Selected Shot Pin */}
           {value && (

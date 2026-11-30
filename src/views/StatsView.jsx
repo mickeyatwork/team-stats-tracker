@@ -2,7 +2,7 @@ import { useState, useMemo, useEffect, Fragment } from 'react';
 import { Target, Award, Shield, Trophy, Activity, Flame, ArrowUpDown, ChevronUp, ChevronDown, Zap, Heart, X, TrendingUp, Crosshair, ShieldCheck, CheckSquare, Filter } from 'lucide-react';
 import TopNav from '../components/TopNav';
 import PitchShotMap from '../components/PitchShotMap';
-import { calculateShotXG, classifyShotZone, getShotGeometry, summarizeShots, ZONE_LABELS } from '../utils/shotAnalytics';
+import { calculateShotXG, classifyShotZone, hasShotCoordinates, summarizeShots, ZONE_LABELS } from '../utils/shotAnalytics';
 import {
   FEATURE_KEYS,
   isFeatureEnabled,
@@ -155,6 +155,11 @@ export default function StatsView({
   const [shotFilterPlayer, setShotFilterPlayer] = useState('ALL');
   const [shotFilterResult, setShotFilterResult] = useState('ALL');
   const [shotFilterMatch, setShotFilterMatch] = useState('ALL');
+  const [shotFilterPeriod, setShotFilterPeriod] = useState('ALL');
+  const [shotFilterZone, setShotFilterZone] = useState('ALL');
+  const [shotDisplayModeOverride, setShotDisplayModeOverride] = useState(null); // null (auto) | 'pins' | 'heatmap' | 'zones'
+  const [shotLogSort, setShotLogSort] = useState('newest'); // 'newest' | 'highest_xg' | 'oldest'
+  const [shotLogLimit, setShotLogLimit] = useState(20);
   const [selectedShot, setSelectedShot] = useState(null);
   const [expandedLeaderboard, setExpandedLeaderboard] = useState(null);
 
@@ -485,34 +490,113 @@ export default function StatsView({
     };
   }, [filteredMatches, activePoolSquad, activePoolAttemptEvents, perfWeights]);
 
-  const { filteredShots, shotSummary } = useMemo(() => {
+  const { filteredShots, shotSummary, zoneBarSummary, hasPeriodData, sortedShotLog } = useMemo(() => {
     const matchIdSet = new Set(filteredMatches.map((m) => String(m.id)));
+    const matchById = new Map(filteredMatches.map((m) => [String(m.id), m]));
+    const playerById = new Map(activePoolSquad.map((p) => [String(p.id), p]));
     const matchVariantByMatchId = new Map(
       filteredMatches.map((m) => [String(m.id), m.match_variant || '7-a-side'])
     );
     const pool = activePoolAttemptEvents.filter((e) => matchIdSet.has(String(e.match_id)));
-    const filtered = pool
-      .filter((evt) => {
-        if (shotFilterPlayer !== 'ALL' && String(evt.player_id) !== String(shotFilterPlayer)) return false;
-        if (shotFilterMatch !== 'ALL' && String(evt.match_id) !== String(shotFilterMatch)) return false;
-        if (shotFilterResult === 'on_target') {
-          return evt.result === 'scored' || evt.result === 'saved';
+    const periodAvailable = pool.some((e) => Boolean(e.period));
+
+    const preZoneFiltered = pool.filter((evt) => {
+      if (shotFilterPlayer !== 'ALL' && String(evt.player_id) !== String(shotFilterPlayer)) return false;
+      if (shotFilterMatch !== 'ALL' && String(evt.match_id) !== String(shotFilterMatch)) return false;
+      if (shotFilterResult === 'on_target') {
+        if (evt.result !== 'scored' && evt.result !== 'saved') return false;
+      } else if (shotFilterResult !== 'ALL' && evt.result !== shotFilterResult) {
+        return false;
+      }
+      if (shotFilterPeriod !== 'ALL') {
+        if (shotFilterPeriod === 'ET') {
+          if (evt.period !== 'ET1' && evt.period !== 'ET2') return false;
+        } else if (evt.period !== shotFilterPeriod) {
+          return false;
         }
-        if (shotFilterResult !== 'ALL' && evt.result !== shotFilterResult) return false;
+      }
+      return true;
+    });
+
+    const filtered = preZoneFiltered
+      .filter((evt) => {
+        if (shotFilterZone !== 'ALL') {
+          const zKey = hasShotCoordinates(evt) ? classifyShotZone(evt.pitch_x, evt.pitch_y) : null;
+          if (zKey !== shotFilterZone) return false;
+        }
         return true;
       })
       .map((evt) => {
         const variant = matchVariantByMatchId.get(String(evt.match_id)) || '7-a-side';
+        const match = matchById.get(String(evt.match_id));
+        const shooter = playerById.get(String(evt.player_id));
+        const mapped = hasShotCoordinates(evt);
+        let matchDateLabel = '';
+        if (match?.date) {
+          const md = new Date(match.date);
+          if (!Number.isNaN(md.getTime())) {
+            matchDateLabel = md.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+          }
+        }
+        let shotTimeLabel = '';
+        if (evt.created_at) {
+          const st = new Date(evt.created_at);
+          if (!Number.isNaN(st.getTime())) {
+            shotTimeLabel = st.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          }
+        }
         return {
           ...evt,
-          xg: calculateShotXG(evt.pitch_x, evt.pitch_y, variant)
+          mapped,
+          zoneKey: mapped ? classifyShotZone(evt.pitch_x, evt.pitch_y) : null,
+          xg: mapped ? calculateShotXG(evt.pitch_x, evt.pitch_y, variant) : null,
+          playerName: shooter?.name || 'Unknown Player',
+          matchOpponent: match?.opponent || 'Opponent',
+          matchDate: match?.date || '',
+          matchDateLabel,
+          shotTimeLabel
         };
       });
+
+    const sorted = [...filtered].sort((a, b) => {
+      if (shotLogSort === 'highest_xg') {
+        const xgA = typeof a.xg === 'number' ? a.xg : -1;
+        const xgB = typeof b.xg === 'number' ? b.xg : -1;
+        if (xgB !== xgA) return xgB - xgA;
+      }
+      const timeA = String(a.created_at || a.matchDate || '');
+      const timeB = String(b.created_at || b.matchDate || '');
+      return shotLogSort === 'oldest' ? timeA.localeCompare(timeB) : timeB.localeCompare(timeA);
+    });
+
     return {
       filteredShots: filtered,
-      shotSummary: summarizeShots(filtered, matchVariantByMatchId)
+      shotSummary: summarizeShots(filtered, matchVariantByMatchId),
+      zoneBarSummary: summarizeShots(preZoneFiltered, matchVariantByMatchId),
+      hasPeriodData: periodAvailable,
+      sortedShotLog: sorted
     };
-  }, [filteredMatches, activePoolAttemptEvents, shotFilterPlayer, shotFilterMatch, shotFilterResult]);
+  }, [
+    filteredMatches,
+    activePoolSquad,
+    activePoolAttemptEvents,
+    shotFilterPlayer,
+    shotFilterMatch,
+    shotFilterResult,
+    shotFilterPeriod,
+    shotFilterZone,
+    shotLogSort
+  ]);
+
+  const effectiveShotDisplayMode =
+    shotDisplayModeOverride || (shotSummary.mappedCount > 30 ? 'heatmap' : 'pins');
+  const visibleShotLog = sortedShotLog.slice(0, shotLogLimit);
+  const hasActiveShotFilters =
+    shotFilterPlayer !== 'ALL' ||
+    shotFilterResult !== 'ALL' ||
+    shotFilterMatch !== 'ALL' ||
+    shotFilterPeriod !== 'ALL' ||
+    shotFilterZone !== 'ALL';
 
   const { topCombinations, fullCombinations } = useMemo(() => {
     const combos = {};
@@ -2163,15 +2247,18 @@ export default function StatsView({
                   </span>
                 </div>
               </div>
-              {(shotFilterPlayer !== 'ALL' || shotFilterResult !== 'ALL' || shotFilterMatch !== 'ALL') && (
+              {hasActiveShotFilters && (
                 <button
                   type="button"
                   className="btn btn-secondary"
-                  style={{ padding: '0.3rem 0.65rem', fontSize: '0.75rem' }}
+                  style={{ width: 'auto', padding: '0.3rem 0.65rem', fontSize: '0.75rem' }}
                   onClick={() => {
                     setShotFilterPlayer('ALL');
                     setShotFilterResult('ALL');
                     setShotFilterMatch('ALL');
+                    setShotFilterPeriod('ALL');
+                    setShotFilterZone('ALL');
+                    setShotLogLimit(20);
                     setSelectedShot(null);
                   }}
                 >
@@ -2180,12 +2267,13 @@ export default function StatsView({
               )}
             </div>
 
-            <div className="shot-analytics-filters">
+            <div className={`shot-analytics-filters ${hasPeriodData ? 'has-four-cols' : ''}`}>
               <select
                 className="input select"
                 value={shotFilterPlayer}
                 onChange={(e) => {
                   setShotFilterPlayer(e.target.value);
+                  setShotLogLimit(20);
                   setSelectedShot(null);
                 }}
                 aria-label="Filter shots by player"
@@ -2206,6 +2294,7 @@ export default function StatsView({
                 value={shotFilterResult}
                 onChange={(e) => {
                   setShotFilterResult(e.target.value);
+                  setShotLogLimit(20);
                   setSelectedShot(null);
                 }}
                 aria-label="Filter shots by outcome"
@@ -2223,17 +2312,41 @@ export default function StatsView({
                 value={shotFilterMatch}
                 onChange={(e) => {
                   setShotFilterMatch(e.target.value);
+                  setShotLogLimit(20);
                   setSelectedShot(null);
                 }}
                 aria-label="Filter shots by match"
               >
-                <option value="ALL">All Matches ({filteredMatches.length})</option>
-                {filteredMatches.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    vs {m.opponent || 'Opponent'} ({m.date || 'No date'})
-                  </option>
-                ))}
+                <option value="ALL">All Matches</option>
+                {filteredMatches.map((m) => {
+                  const dateLabel = m.date && !Number.isNaN(new Date(m.date).getTime())
+                    ? new Date(m.date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+                    : 'No date';
+                  return (
+                    <option key={m.id} value={m.id}>
+                      vs {m.opponent || 'Opponent'} ({dateLabel})
+                    </option>
+                  );
+                })}
               </select>
+
+              {hasPeriodData && (
+                <select
+                  className="input select"
+                  value={shotFilterPeriod}
+                  onChange={(e) => {
+                    setShotFilterPeriod(e.target.value);
+                    setShotLogLimit(20);
+                    setSelectedShot(null);
+                  }}
+                  aria-label="Filter shots by period"
+                >
+                  <option value="ALL">All Periods</option>
+                  <option value="1H">1st Half</option>
+                  <option value="2H">2nd Half</option>
+                  <option value="ET">Extra Time</option>
+                </select>
+              )}
             </div>
 
             <div className={`shot-analytics-kpis ${shotFilterResult === 'ALL' ? 'is-three-cols' : ''}`}>
@@ -2302,18 +2415,43 @@ export default function StatsView({
               )}
             </div>
 
-            <div className="shot-breakdown-panel">
+            {zoneBarSummary.mappedCount > 0 && (
+              <div className="shot-breakdown-panel">
               <div>
-                <div className="shot-kpi-label mb-2">Shot Zones (Mapped)</div>
-                {shotSummary.mappedCount === 0 ? (
+                <div className="flex-between mb-2">
+                  <div className="shot-kpi-label">Shot Zones (Tap to filter)</div>
+                  {shotFilterZone !== 'ALL' && (
+                    <button
+                      type="button"
+                      className="period-from-here-btn"
+                      onClick={() => setShotFilterZone('ALL')}
+                    >
+                      Clear zone
+                    </button>
+                  )}
+                </div>
+                {zoneBarSummary.mappedCount === 0 ? (
                   <div className="dynamics-stat-empty">No mapped shot coordinates yet</div>
                 ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
                     {Object.entries(ZONE_LABELS).map(([key, label]) => {
-                      const z = shotSummary.zones[key] || { total: 0, scored: 0 };
-                      const pct = Math.round((z.total / shotSummary.mappedCount) * 100);
+                      const z = zoneBarSummary.zones[key] || { total: 0, scored: 0 };
+                      const pct = Math.round((z.total / zoneBarSummary.mappedCount) * 100);
+                      const isZoneActive = shotFilterZone === key;
                       return (
-                        <div key={key} className="shot-zone-row">
+                        <button
+                          key={key}
+                          type="button"
+                          disabled={z.total === 0 && !isZoneActive}
+                          className={`shot-zone-row is-clickable ${isZoneActive ? 'is-active' : ''}`}
+                          style={z.total === 0 && !isZoneActive ? { opacity: 0.55, cursor: 'default' } : undefined}
+                          onClick={() => {
+                            if (z.total === 0 && !isZoneActive) return;
+                            setShotFilterZone((prev) => (prev === key ? 'ALL' : key));
+                            setShotLogLimit(20);
+                            setSelectedShot(null);
+                          }}
+                        >
                           <div className="shot-zone-meta">
                             <span>{label}</span>
                             <span>{z.total} ({pct}%){z.scored > 0 ? ` · ${z.scored}G` : ''}</span>
@@ -2321,7 +2459,7 @@ export default function StatsView({
                           <div className="shot-zone-track">
                             <div className="shot-zone-fill" style={{ width: `${pct}%` }} />
                           </div>
-                        </div>
+                        </button>
                       );
                     })}
                   </div>
@@ -2357,49 +2495,151 @@ export default function StatsView({
                 )}
               </div>
             </div>
+            )}
 
+            {shotSummary.mappedCount > 0 ? (
             <div className="shot-pitch-section">
+              <div className="shot-mode-bar">
+                <div className="shot-mode-toggle" role="group" aria-label="Pitch display mode">
+                  {[
+                    { id: 'pins', label: 'Pins' },
+                    { id: 'heatmap', label: 'Heatmap' },
+                    { id: 'zones', label: 'Zones' }
+                  ].map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      className={effectiveShotDisplayMode === m.id ? 'active' : ''}
+                      onClick={() => setShotDisplayModeOverride(m.id)}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+                {!shotDisplayModeOverride && shotSummary.mappedCount > 30 && (
+                  <span style={{ fontSize: '0.7rem', color: 'var(--color-text-muted)', fontWeight: 600 }}>
+                    Auto Heatmap (&gt;30 shots)
+                  </span>
+                )}
+              </div>
+
               <PitchShotMap
                 readOnly
                 allowFullScroll
                 scaleByXG
+                displayMode={effectiveShotDisplayMode}
                 defaultScope="attacking"
                 existingShots={filteredShots}
                 selectedShotId={selectedShot?.id ?? null}
                 onSelectShot={setSelectedShot}
               />
-              {selectedShot && (() => {
-                const shooter = activePoolSquad.find((p) => String(p.id) === String(selectedShot.player_id));
-                const match = filteredMatches.find((m) => String(m.id) === String(selectedShot.match_id));
-                const zoneKey = classifyShotZone(selectedShot.pitch_x, selectedShot.pitch_y);
-                const geom = getShotGeometry(
-                  selectedShot.pitch_x,
-                  selectedShot.pitch_y,
-                  match?.match_variant || '7-a-side'
-                );
-                return (
-                  <div className="shot-selected-pill">
-                    <div>
-                      <strong>{shooter?.name || 'Unknown'}</strong>
-                      {' · '}
-                      <span style={{ textTransform: 'capitalize', fontWeight: 700 }}>{selectedShot.result}</span>
-                      {typeof selectedShot.xg === 'number' && ` · xG ${selectedShot.xg.toFixed(2)}`}
-                      {geom && ` · ${geom.distanceMeters}m`}
-                      {zoneKey && ` · ${ZONE_LABELS[zoneKey]}`}
-                      {match && ` · vs ${match.opponent || 'Opponent'}`}
-                    </div>
-                    <button
-                      type="button"
-                      className="btn-icon"
-                      onClick={() => setSelectedShot(null)}
-                      aria-label="Clear selected shot"
-                    >
-                      <X size={14} />
-                    </button>
+              {selectedShot && (
+                <div className="shot-selected-pill">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                    <strong>{selectedShot.playerName}</strong>
+                    <span className={`match-shot-badge ${selectedShot.result}`}>
+                      {selectedShot.result === 'scored' ? '⚽ Goal' : selectedShot.result === 'saved' ? '🧤 Saved' : selectedShot.result === 'missed' ? '❌ Missed' : '🛡️ Blocked'}
+                    </span>
+                    {typeof selectedShot.xg === 'number' && <span>· xG {selectedShot.xg.toFixed(2)}</span>}
+                    {selectedShot.zoneKey && <span>· {ZONE_LABELS[selectedShot.zoneKey]}</span>}
+                    {selectedShot.period && <span>· {selectedShot.period}</span>}
+                    <span>· vs {selectedShot.matchOpponent}</span>
+                    {selectedShot.matchDateLabel && <span style={{ color: 'var(--color-text-muted)' }}>· {selectedShot.matchDateLabel}</span>}
+                    {selectedShot.shotTimeLabel && <span style={{ color: 'var(--color-text-muted)' }}>· {selectedShot.shotTimeLabel}</span>}
                   </div>
-                );
-              })()}
+                  <button
+                    type="button"
+                    className="btn-icon"
+                    onClick={() => setSelectedShot(null)}
+                    aria-label="Clear selected shot"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              )}
             </div>
+            ) : (
+              <div className="dynamics-stat-empty" style={{ textAlign: 'center', padding: '1rem', marginBottom: '0.5rem' }}>
+                No mapped shot locations for the current selection.
+              </div>
+            )}
+
+            {/* Paginated & Sortable Season Shot Log */}
+            <div className="stats-shot-log-header">
+              <div>
+                <span className="shot-kpi-label">Shot Log</span>
+                <span style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', fontWeight: 600, marginLeft: '0.45rem' }}>
+                  Showing {visibleShotLog.length} of {sortedShotLog.length}
+                </span>
+              </div>
+              <select
+                className="timeline-period-select"
+                value={shotLogSort}
+                onChange={(e) => {
+                  setShotLogSort(e.target.value);
+                  setShotLogLimit(20);
+                }}
+                aria-label="Sort shot log"
+              >
+                <option value="newest">Newest First</option>
+                <option value="highest_xg">Highest xG</option>
+                <option value="oldest">Oldest First</option>
+              </select>
+            </div>
+
+            {visibleShotLog.length === 0 ? (
+              <div className="dynamics-stat-empty" style={{ textAlign: 'center', padding: '1rem' }}>
+                No shots match the selected filters.
+              </div>
+            ) : (
+              <>
+                <div className="match-shot-list">
+                  {visibleShotLog.map((shot, idx) => {
+                    const isSelected = selectedShot?.id === shot.id;
+                    return (
+                      <button
+                        key={shot.id || idx}
+                        type="button"
+                        className={`match-shot-row ${isSelected ? 'selected' : ''}`}
+                        onClick={() => setSelectedShot((prev) => (prev?.id === shot.id ? null : shot))}
+                      >
+                        <span className={`match-shot-badge ${shot.result}`}>
+                          {shot.result === 'scored' ? '⚽ Goal' : shot.result === 'saved' ? '🧤 Saved' : shot.result === 'missed' ? '❌ Missed' : '🛡️ Blocked'}
+                        </span>
+                        <div className="match-shot-main">
+                          <span className="match-shot-player">
+                            {shot.playerName}
+                            <span style={{ fontWeight: 500, color: 'var(--color-text-muted)' }}> · vs {shot.matchOpponent}</span>
+                          </span>
+                          <span className="match-shot-meta">
+                            {shot.mapped ? (
+                              <>
+                                {shot.zoneKey ? ZONE_LABELS[shot.zoneKey] : 'Mapped'}
+                                {typeof shot.xg === 'number' ? ` · xG ${shot.xg.toFixed(2)}` : ''}
+                              </>
+                            ) : (
+                              'No location recorded'
+                            )}
+                            {shot.period ? ` · ${shot.period}` : ''}
+                            {shot.matchDateLabel ? ` · ${shot.matchDateLabel}` : ''}
+                            {shot.shotTimeLabel ? ` · ${shot.shotTimeLabel}` : ''}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+                {sortedShotLog.length > visibleShotLog.length && (
+                  <button
+                    type="button"
+                    className="shot-load-more-btn"
+                    onClick={() => setShotLogLimit((prev) => prev + 20)}
+                  >
+                    Show 20 More ({sortedShotLog.length - visibleShotLog.length} remaining)
+                  </button>
+                )}
+              </>
+            )}
           </div>
         )}
           </>
