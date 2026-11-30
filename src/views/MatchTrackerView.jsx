@@ -73,7 +73,13 @@ export default function MatchTrackerView({
   const [mainTrackerOnPitchOnly, setMainTrackerOnPitchOnly] = useState(true);
   const [showAllShotPlayers, setShowAllShotPlayers] = useState(false);
   const [showAllAssistPlayers, setShowAllAssistPlayers] = useState(false);
-  const [keepScreenAwake, setKeepScreenAwake] = useState(false);
+  const [keepScreenAwake, setKeepScreenAwake] = useState(() => {
+    try {
+      return localStorage.getItem('matchday_keep_awake') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const wakeLockRef = useRef(null);
   const wakeLockSupported = typeof navigator !== 'undefined' && 'wakeLock' in navigator;
   const [onPitchPlayerIds, setOnPitchPlayerIds] = useState(() => {
@@ -85,8 +91,17 @@ export default function MatchTrackerView({
       return null;
     }
   });
-  const [showUnifiedTracker, setShowUnifiedTracker] = useState(false);
+  const [showUnifiedTracker, setShowUnifiedTracker] = useState(() => {
+    if (!activeMatch?.id) return false;
+    try {
+      return localStorage.getItem(`matchday_console_open_${activeMatch.id}`) === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [unifiedShotDraft, setUnifiedShotDraft] = useState(null);
+  const [shotEditMode, setShotEditMode] = useState(false);
+  const [editingShot, setEditingShot] = useState(null);
   const [activeUnifiedGkId, setActiveUnifiedGkId] = useState(null);
   const [justTappedSaveId, setJustTappedSaveId] = useState(null);
   const [justTappedDCId, setJustTappedDCId] = useState(null);
@@ -578,6 +593,353 @@ export default function MatchTrackerView({
     }
   };
 
+  const upsertPlayerStatImmediate = async (matchId, playerId, st) => {
+    if (isOfflineId(matchId) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      queueLatestOffline();
+      return;
+    }
+    const payload = {
+      match_id: matchId,
+      player_id: playerId,
+      goals: st.goals || 0,
+      assists: st.assists || 0,
+      saves: st.saves || 0,
+      is_goalkeeper: st.is_goalkeeper || false
+    };
+    if (st.attempts !== undefined) payload.attempts = st.attempts;
+    if (st.defensive_contributions !== undefined) payload.defensive_contributions = st.defensive_contributions;
+    if (st.is_captain !== undefined) payload.is_captain = st.is_captain;
+    if (st.is_potm !== undefined) payload.is_potm = st.is_potm;
+
+    try {
+      let { error } = await supabase.from('match_stats').upsert(payload, { onConflict: 'match_id,player_id' });
+      if (error && (error.message?.includes('column') || error.code === '42703' || error.code === 'PGRST204')) {
+        const retryPayload = {
+          match_id: matchId,
+          player_id: playerId,
+          goals: st.goals || 0,
+          assists: st.assists || 0,
+          saves: st.saves || 0,
+          is_goalkeeper: st.is_goalkeeper || false
+        };
+        if (st.attempts !== undefined) retryPayload.attempts = st.attempts;
+        if (st.defensive_contributions !== undefined) retryPayload.defensive_contributions = st.defensive_contributions;
+        const retry = await supabase.from('match_stats').upsert(retryPayload, { onConflict: 'match_id,player_id' });
+        if (retry.error && (retry.error.message?.includes('column') || retry.error.code === '42703' || retry.error.code === 'PGRST204')) {
+          await supabase.from('match_stats').upsert(
+            {
+              match_id: matchId,
+              player_id: playerId,
+              goals: st.goals || 0,
+              assists: st.assists || 0,
+              saves: st.saves || 0,
+              is_goalkeeper: st.is_goalkeeper || false
+            },
+            { onConflict: 'match_id,player_id' }
+          );
+        }
+      } else if (error) {
+        markServerUnreachable(true);
+        queueLatestOffline();
+      }
+    } catch {
+      markServerUnreachable(true);
+      queueLatestOffline();
+    }
+  };
+
+  const findMatchingGoalEventForShot = (shot) => {
+    if (!shot || shot.result !== 'scored') return null;
+    const candidates = goalEvents.filter((e) => String(e.scorer_id) === String(shot.player_id));
+    if (candidates.length === 0) return null;
+    if (!shot.created_at) return candidates[candidates.length - 1];
+    const shotTime = new Date(shot.created_at).getTime();
+    if (Number.isNaN(shotTime)) return candidates[candidates.length - 1];
+    return candidates.reduce((best, curr) => {
+      const bestDiff = Math.abs(new Date(best.created_at || 0).getTime() - shotTime);
+      const currDiff = Math.abs(new Date(curr.created_at || 0).getTime() - shotTime);
+      return currDiff < bestDiff ? curr : best;
+    }, candidates[0]);
+  };
+
+  const openEditShot = (shot) => {
+    if (!shot) return;
+    const matchedGoal = findMatchingGoalEventForShot(shot);
+    setEditingShot({
+      original: shot,
+      playerId: shot.player_id,
+      result: shot.result || 'missed',
+      location:
+        typeof shot.pitch_x === 'number' && typeof shot.pitch_y === 'number'
+          ? { x: shot.pitch_x, y: shot.pitch_y }
+          : null,
+      assisterId: matchedGoal?.assister_id || null,
+      matchedGoalEventId: matchedGoal?.id || null,
+      isRepositioning: false,
+      confirmDelete: false,
+      saving: false
+    });
+  };
+
+  const handleSaveEditedShot = async () => {
+    if (!editingShot || !editingShot.playerId || editingShot.saving) return;
+    setEditingShot((prev) => (prev ? { ...prev, saving: true } : prev));
+
+    const { original, playerId: newPlayerId, result: newResult, location, assisterId: newAssisterId, matchedGoalEventId } = editingShot;
+    const oldPlayerId = original.player_id;
+    const oldResult = original.result;
+    const wasScored = oldResult === 'scored';
+    const isNowScored = newResult === 'scored';
+    const effectiveNewAssister = isNowScored && newAssisterId && String(newAssisterId) !== String(newPlayerId) ? newAssisterId : null;
+
+    const m = matches.find((x) => x.id === activeMatch.id);
+    if (!m) {
+      setEditingShot(null);
+      return;
+    }
+
+    const updatedShot = {
+      ...original,
+      player_id: newPlayerId,
+      result: newResult,
+      pitch_x: location ? location.x : null,
+      pitch_y: location ? location.y : null
+    };
+
+    // 1. Update attempt_events locally & in DB
+    setAttemptEvents((prev) => prev.map((e) => (String(e.id) === String(original.id) ? updatedShot : e)));
+    if (!isOfflineId(activeMatch.id) && (typeof navigator === 'undefined' || navigator.onLine) && original.id) {
+      try {
+        await supabase
+          .from('attempt_events')
+          .update({
+            player_id: newPlayerId,
+            result: newResult,
+            pitch_x: location ? location.x : null,
+            pitch_y: location ? location.y : null
+          })
+          .eq('id', original.id);
+      } catch (err) {
+        console.warn('Could not update attempt_event:', err);
+      }
+    }
+
+    // 2. Compute stat & score deltas
+    const nextStats = { ...m.stats };
+    const touchedPlayerIds = new Set();
+    const ensureStat = (pid) => {
+      if (!nextStats[pid]) {
+        nextStats[pid] = { goals: 0, assists: 0, saves: 0, attempts: 0, defensive_contributions: 0, is_goalkeeper: false };
+      } else {
+        nextStats[pid] = { ...nextStats[pid] };
+      }
+      touchedPlayerIds.add(pid);
+      return nextStats[pid];
+    };
+
+    if (String(oldPlayerId) !== String(newPlayerId)) {
+      if (oldPlayerId && nextStats[oldPlayerId]) {
+        const oldSt = ensureStat(oldPlayerId);
+        oldSt.attempts = Math.max(0, (oldSt.attempts || 0) - 1);
+      }
+      const newSt = ensureStat(newPlayerId);
+      newSt.attempts = (newSt.attempts || 0) + 1;
+    }
+
+    let nextTeamGoals = m.team_goals || 0;
+    const matchedGoal = matchedGoalEventId
+      ? goalEvents.find((e) => String(e.id) === String(matchedGoalEventId))
+      : findMatchingGoalEventForShot(original);
+    const oldAssisterId = matchedGoal?.assister_id || null;
+
+    let nextGoalEvents = goalEvents;
+
+    if (wasScored && isNowScored) {
+      if (String(oldPlayerId) !== String(newPlayerId)) {
+        if (oldPlayerId && nextStats[oldPlayerId]) {
+          const oldSt = ensureStat(oldPlayerId);
+          oldSt.goals = Math.max(0, (oldSt.goals || 0) - 1);
+        }
+        const newSt = ensureStat(newPlayerId);
+        newSt.goals = (newSt.goals || 0) + 1;
+      }
+      if (String(oldAssisterId || '') !== String(effectiveNewAssister || '')) {
+        if (oldAssisterId && nextStats[oldAssisterId]) {
+          const oldA = ensureStat(oldAssisterId);
+          oldA.assists = Math.max(0, (oldA.assists || 0) - 1);
+        }
+        if (effectiveNewAssister) {
+          const newA = ensureStat(effectiveNewAssister);
+          newA.assists = (newA.assists || 0) + 1;
+        }
+      }
+      if (matchedGoal) {
+        const updatedGoalEvt = { ...matchedGoal, scorer_id: newPlayerId, assister_id: effectiveNewAssister };
+        nextGoalEvents = goalEvents.map((e) => (String(e.id) === String(matchedGoal.id) ? updatedGoalEvt : e));
+        if (!isOfflineId(activeMatch.id) && (typeof navigator === 'undefined' || navigator.onLine) && !String(matchedGoal.id).startsWith('local-') && !String(matchedGoal.id).startsWith('synthetic-')) {
+          try {
+            await supabase
+              .from('goal_events')
+              .update({ scorer_id: newPlayerId, assister_id: effectiveNewAssister })
+              .eq('id', matchedGoal.id);
+          } catch (err) {
+            console.warn('Could not update goal_event:', err);
+          }
+        }
+      }
+    } else if (wasScored && !isNowScored) {
+      nextTeamGoals = Math.max(0, nextTeamGoals - 1);
+      if (oldPlayerId && nextStats[oldPlayerId]) {
+        const oldSt = ensureStat(oldPlayerId);
+        oldSt.goals = Math.max(0, (oldSt.goals || 0) - 1);
+      }
+      if (oldAssisterId && nextStats[oldAssisterId]) {
+        const oldA = ensureStat(oldAssisterId);
+        oldA.assists = Math.max(0, (oldA.assists || 0) - 1);
+      }
+      if (matchedGoal) {
+        nextGoalEvents = goalEvents.filter((e) => String(e.id) !== String(matchedGoal.id));
+        if (!isOfflineId(activeMatch.id) && (typeof navigator === 'undefined' || navigator.onLine) && !String(matchedGoal.id).startsWith('local-') && !String(matchedGoal.id).startsWith('synthetic-')) {
+          try {
+            await supabase.from('goal_events').delete().eq('id', matchedGoal.id);
+          } catch (err) {
+            console.warn('Could not delete goal_event:', err);
+          }
+        }
+      }
+    } else if (!wasScored && isNowScored) {
+      nextTeamGoals += 1;
+      const newSt = ensureStat(newPlayerId);
+      newSt.goals = (newSt.goals || 0) + 1;
+      if (effectiveNewAssister) {
+        const newA = ensureStat(effectiveNewAssister);
+        newA.assists = (newA.assists || 0) + 1;
+      }
+      const evtPayload = {
+        match_id: activeMatch.id,
+        scorer_id: newPlayerId,
+        assister_id: effectiveNewAssister,
+        created_at: original.created_at || new Date().toISOString()
+      };
+      let insertedEvt = { ...evtPayload, id: `local-${activeMatch.id}-${Date.now()}` };
+      if (!isOfflineId(activeMatch.id) && (typeof navigator === 'undefined' || navigator.onLine)) {
+        try {
+          const { data: newEvt, error: evtErr } = await supabase.from('goal_events').insert([evtPayload]).select().single();
+          if (!evtErr && newEvt) insertedEvt = newEvt;
+        } catch (err) {
+          console.warn('Could not insert goal_event:', err);
+        }
+      }
+      nextGoalEvents = [...goalEvents, insertedEvt];
+    }
+
+    // 3. Apply state & persist
+    if (nextGoalEvents !== goalEvents) {
+      setGoalEvents(nextGoalEvents);
+      saveLocalTimelineEvents(activeMatch.id, nextGoalEvents);
+      if (setAllGoalEvents) {
+        setAllGoalEvents((prev) => {
+          const others = (prev || []).filter((e) => String(e.match_id) !== String(activeMatch.id));
+          return [...others, ...nextGoalEvents];
+        });
+      }
+    }
+
+    if (touchedPlayerIds.size > 0 || nextTeamGoals !== (m.team_goals || 0)) {
+      const updatedMatch = { ...m, stats: nextStats, team_goals: nextTeamGoals };
+      setMatches((prev) => prev.map((match) => (match.id === activeMatch.id ? updatedMatch : match)));
+
+      if (nextTeamGoals !== (m.team_goals || 0)) {
+        saveMatchScoreToDb(activeMatch.id, nextTeamGoals, m.opponent_goals);
+      }
+      for (const pid of touchedPlayerIds) {
+        await upsertPlayerStatImmediate(activeMatch.id, pid, nextStats[pid]);
+      }
+    }
+
+    setEditingShot(null);
+  };
+
+  const handleDeleteEditedShot = async () => {
+    if (!editingShot || editingShot.saving) return;
+    setEditingShot((prev) => (prev ? { ...prev, saving: true } : prev));
+
+    const { original, matchedGoalEventId } = editingShot;
+    const oldPlayerId = original.player_id;
+    const wasScored = original.result === 'scored';
+
+    const m = matches.find((x) => x.id === activeMatch.id);
+    const remainingShots = _attemptEvents.filter((e) => String(e.id) !== String(original.id));
+    setAttemptEvents(remainingShots);
+
+    if (!isOfflineId(activeMatch.id) && (typeof navigator === 'undefined' || navigator.onLine) && original.id) {
+      try {
+        await supabase.from('attempt_events').delete().eq('id', original.id);
+      } catch (err) {
+        console.warn('Could not delete attempt_event:', err);
+      }
+    }
+
+    if (m) {
+      const nextStats = { ...m.stats };
+      const touchedPlayerIds = new Set();
+      let nextTeamGoals = m.team_goals || 0;
+
+      if (oldPlayerId && nextStats[oldPlayerId]) {
+        const st = { ...nextStats[oldPlayerId] };
+        st.attempts = Math.max(0, (st.attempts || 0) - 1);
+        if (wasScored) {
+          st.goals = Math.max(0, (st.goals || 0) - 1);
+          nextTeamGoals = Math.max(0, nextTeamGoals - 1);
+        }
+        nextStats[oldPlayerId] = st;
+        touchedPlayerIds.add(oldPlayerId);
+      }
+
+      if (wasScored) {
+        const matchedGoal = matchedGoalEventId
+          ? goalEvents.find((e) => String(e.id) === String(matchedGoalEventId))
+          : findMatchingGoalEventForShot(original);
+        if (matchedGoal) {
+          if (matchedGoal.assister_id && nextStats[matchedGoal.assister_id]) {
+            const aSt = { ...nextStats[matchedGoal.assister_id] };
+            aSt.assists = Math.max(0, (aSt.assists || 0) - 1);
+            nextStats[matchedGoal.assister_id] = aSt;
+            touchedPlayerIds.add(matchedGoal.assister_id);
+          }
+          const nextGoalEvents = goalEvents.filter((e) => String(e.id) !== String(matchedGoal.id));
+          setGoalEvents(nextGoalEvents);
+          saveLocalTimelineEvents(activeMatch.id, nextGoalEvents);
+          if (setAllGoalEvents) {
+            setAllGoalEvents((prev) => prev.filter((e) => String(e.id) !== String(matchedGoal.id)));
+          }
+          if (!isOfflineId(activeMatch.id) && (typeof navigator === 'undefined' || navigator.onLine) && !String(matchedGoal.id).startsWith('local-') && !String(matchedGoal.id).startsWith('synthetic-')) {
+            try {
+              await supabase.from('goal_events').delete().eq('id', matchedGoal.id);
+            } catch (err) {
+              console.warn('Could not delete goal_event for removed shot:', err);
+            }
+          }
+        }
+      }
+
+      const updatedMatch = { ...m, stats: nextStats, team_goals: nextTeamGoals };
+      setMatches((prev) => prev.map((match) => (match.id === activeMatch.id ? updatedMatch : match)));
+
+      if (nextTeamGoals !== (m.team_goals || 0)) {
+        saveMatchScoreToDb(activeMatch.id, nextTeamGoals, m.opponent_goals);
+      }
+      for (const pid of touchedPlayerIds) {
+        await upsertPlayerStatImmediate(activeMatch.id, pid, nextStats[pid]);
+      }
+    }
+
+    setEditingShot(null);
+    if (remainingShots.length === 0) {
+      setShotEditMode(false);
+    }
+  };
+
   const processGoalWithAssist = async (assisterId) => {
     const scorerId = assistModalScorer;
     const shotLoc = pendingGoalLocation;
@@ -1050,6 +1412,12 @@ export default function MatchTrackerView({
 
 
   const finishMatch = async (matchId) => {
+    try {
+      localStorage.removeItem(`matchday_console_open_${matchId}`);
+    } catch {
+      // ignore storage errors
+    }
+    setShowUnifiedTracker(false);
     const finishedMatch = { ...activeMatch, status: 'finished' };
     setMatches((prev) => prev.map((m) => (m.id === matchId ? { ...m, status: 'finished' } : m)));
     if (isOfflineId(matchId) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
@@ -1311,6 +1679,31 @@ export default function MatchTrackerView({
     return ordered;
   })();
   useEffect(() => {
+    if (!activeMatch?.id) return;
+    try {
+      if (showUnifiedTracker) {
+        localStorage.setItem(`matchday_console_open_${activeMatch.id}`, 'true');
+      } else {
+        localStorage.removeItem(`matchday_console_open_${activeMatch.id}`);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [showUnifiedTracker, activeMatch?.id]);
+
+  useEffect(() => {
+    if (!showUnifiedTracker) return;
+    if (dcOrderSnapshot.length === 0 && playersInMatch.length > 0) {
+      const defaultMode = getDCSortMode();
+      setDcSortMode(defaultMode);
+      setDcOrderSnapshot(computeDCOrder(defaultMode, dcPinnedIds));
+    }
+    if (!activeUnifiedGkId && goalkeepers.length > 0) {
+      setActiveUnifiedGkId(goalkeepers[0].id);
+    }
+  }, [showUnifiedTracker, playersInMatch.length, goalkeepers.length]);
+
+  useEffect(() => {
     if (!showUnifiedTracker) return;
     const prevOverflow = document.body.style.overflow;
     const prevOverscroll = document.body.style.overscrollBehavior;
@@ -1322,12 +1715,52 @@ export default function MatchTrackerView({
     };
   }, [showUnifiedTracker]);
 
+  const lockPortraitOrientation = () => {
+    try {
+      if (typeof window !== 'undefined' && window.screen?.orientation?.lock) {
+        window.screen.orientation.lock('portrait-primary').catch(() => {
+          window.screen.orientation.lock('portrait').catch(() => {});
+        });
+      }
+    } catch {
+      // Orientation lock not supported or requires standalone/fullscreen context
+    }
+  };
+
+  const unlockPortraitOrientation = () => {
+    try {
+      if (typeof window !== 'undefined' && window.screen?.orientation?.unlock) {
+        window.screen.orientation.unlock();
+      }
+    } catch {
+      // Ignore unlock errors
+    }
+  };
+
+  const toggleKeepScreenAwake = () => {
+    setKeepScreenAwake((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('matchday_keep_awake', next ? 'true' : 'false');
+      } catch {
+        // ignore storage errors
+      }
+      if (next) {
+        lockPortraitOrientation();
+      } else {
+        unlockPortraitOrientation();
+      }
+      return next;
+    });
+  };
+
   useEffect(() => {
     if (!keepScreenAwake || !wakeLockSupported) {
       if (wakeLockRef.current) {
         wakeLockRef.current.release().catch(() => {});
         wakeLockRef.current = null;
       }
+      unlockPortraitOrientation();
       return;
     }
 
@@ -1349,12 +1782,16 @@ export default function MatchTrackerView({
     };
 
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && !wakeLockRef.current) {
-        requestWakeLock();
+      if (document.visibilityState === 'visible') {
+        if (!wakeLockRef.current) {
+          requestWakeLock();
+        }
+        lockPortraitOrientation();
       }
     };
 
     requestWakeLock();
+    lockPortraitOrientation();
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
@@ -1364,6 +1801,7 @@ export default function MatchTrackerView({
         wakeLockRef.current.release().catch(() => {});
         wakeLockRef.current = null;
       }
+      unlockPortraitOrientation();
     };
   }, [keepScreenAwake, wakeLockSupported]);
 
@@ -1471,6 +1909,228 @@ export default function MatchTrackerView({
               )}
             </div>
           )}
+        </div>
+      </div>
+    );
+  };
+
+  const SHOT_OUTCOME_META = {
+    scored: { label: 'Goal', emoji: '⚽', color: '#22c55e' },
+    saved: { label: 'Saved', emoji: '🧤', color: '#f59e0b' },
+    missed: { label: 'Missed', emoji: '❌', color: '#ea580c' },
+    blocked: { label: 'Blocked', emoji: '🛡️', color: '#6366f1' }
+  };
+
+  const renderShotEditor = () => {
+    if (!editingShot || editingShot.isRepositioning) return null;
+    const assisterCandidates = playersInMatch.filter((p) => String(p.id) !== String(editingShot.playerId));
+
+    return (
+      <div className="shot-edit-panel">
+        <div className="shot-edit-panel-header">
+          <span className="shot-edit-panel-title">Edit Shot Details</span>
+          <button
+            type="button"
+            className="unified-gk-change-btn"
+            onClick={() => setEditingShot(null)}
+            disabled={editingShot.saving}
+          >
+            Back to Pitch
+          </button>
+        </div>
+
+        {/* Location Row */}
+        <div className="shot-edit-row">
+          <div className="shot-edit-label">Pitch Location</div>
+          <div className="shot-edit-location-controls">
+            <span className="shot-edit-coord-badge">
+              {editingShot.location
+                ? `X ${editingShot.location.x}% · Y ${editingShot.location.y}%`
+                : 'No location set'}
+            </span>
+            <button
+              type="button"
+              className="unified-gk-change-btn"
+              onClick={() => setEditingShot((prev) => (prev ? { ...prev, isRepositioning: true } : prev))}
+            >
+              {editingShot.location ? 'Move on Pitch' : 'Set on Pitch'}
+            </button>
+            {editingShot.location && (
+              <button
+                type="button"
+                className="unified-gk-change-btn"
+                onClick={() => setEditingShot((prev) => (prev ? { ...prev, location: null } : prev))}
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Outcome Picker */}
+        <div className="shot-edit-row">
+          <div className="shot-edit-label">Outcome</div>
+          <div className="shot-edit-outcome-grid">
+            {Object.entries(SHOT_OUTCOME_META).map(([key, meta]) => {
+              const isActive = editingShot.result === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  className={`shot-edit-outcome-btn ${key} ${isActive ? 'active' : ''}`}
+                  onClick={() =>
+                    setEditingShot((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            result: key,
+                            assisterId: key === 'scored' ? prev.assisterId : null
+                          }
+                        : prev
+                    )
+                  }
+                >
+                  <span>{meta.emoji}</span>
+                  <span>{meta.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Player Picker */}
+        <div className="shot-edit-row">
+          <div className="shot-edit-label">Player</div>
+          <div className="shot-player-grid" style={{ maxHeight: '165px' }}>
+            {playersInMatch.map((player) => {
+              const isSelected = String(editingShot.playerId) === String(player.id);
+              return (
+                <button
+                  key={player.id}
+                  type="button"
+                  className={`shot-player-tile ${isSelected ? 'selected' : ''}`}
+                  onClick={() =>
+                    setEditingShot((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            playerId: player.id,
+                            assisterId: String(prev.assisterId) === String(player.id) ? null : prev.assisterId
+                          }
+                        : prev
+                    )
+                  }
+                >
+                  <div className="avatar" style={{ width: '1.65rem', height: '1.65rem', fontSize: '0.75rem', flexShrink: 0 }}>
+                    {player.name.charAt(0).toUpperCase()}
+                  </div>
+                  <span className="shot-player-name">{player.name}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Assister Picker (when outcome is Goal) */}
+        {editingShot.result === 'scored' && (
+          <div className="shot-edit-row">
+            <div className="shot-edit-label">Assist (Optional)</div>
+            <select
+              className="input select"
+              value={editingShot.assisterId || ''}
+              onChange={(e) =>
+                setEditingShot((prev) =>
+                  prev ? { ...prev, assisterId: e.target.value || null } : prev
+                )
+              }
+            >
+              <option value="">Unassisted</option>
+              {assisterCandidates.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {/* Actions */}
+        <div className="shot-edit-actions">
+          {!editingShot.confirmDelete ? (
+            <button
+              type="button"
+              className="btn shot-edit-delete-btn"
+              onClick={() => setEditingShot((prev) => (prev ? { ...prev, confirmDelete: true } : prev))}
+              disabled={editingShot.saving}
+            >
+              <Trash2 size={14} /> Remove Shot
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn shot-edit-delete-btn is-confirming"
+              onClick={handleDeleteEditedShot}
+              disabled={editingShot.saving}
+            >
+              <Trash2 size={14} /> {editingShot.saving ? 'Removing...' : 'Confirm Remove'}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-primary"
+            style={{ flex: 1 }}
+            onClick={handleSaveEditedShot}
+            disabled={!editingShot.playerId || editingShot.saving}
+          >
+            <Check size={15} /> {editingShot.saving ? 'Saving...' : 'Save Changes'}
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const renderEditableShotsList = () => {
+    if (!shotEditMode || editingShot) return null;
+    if (_attemptEvents.length === 0) {
+      return (
+        <div className="unified-gk-empty" style={{ textAlign: 'center', padding: '0.65rem' }}>
+          No shots recorded yet.
+        </div>
+      );
+    }
+
+    return (
+      <div className="shot-edit-list">
+        <div className="shot-edit-list-heading">
+          Recorded Shots ({_attemptEvents.length}) — tap any shot on the pitch or below to edit
+        </div>
+        <div className="shot-edit-list-items">
+          {[..._attemptEvents].reverse().map((shot, idx) => {
+            const pName =
+              playersInMatch.find((p) => String(p.id) === String(shot.player_id))?.name ||
+              squad.find((p) => String(p.id) === String(shot.player_id))?.name ||
+              'Unknown Player';
+            const meta = SHOT_OUTCOME_META[shot.result] || { label: shot.result || 'Shot', emoji: '•', color: '#94a3b8' };
+            const hasCoords = typeof shot.pitch_x === 'number' && typeof shot.pitch_y === 'number';
+            const shotNum = _attemptEvents.length - idx;
+            return (
+              <button
+                key={shot.id || `edit-shot-${idx}`}
+                type="button"
+                className="shot-edit-list-row"
+                onClick={() => openEditShot(shot)}
+              >
+                <span className="shot-edit-dot" style={{ background: meta.color }} />
+                <span className="shot-edit-row-num">#{shotNum}</span>
+                <span className="shot-edit-row-player">{pName}</span>
+                <span className="shot-edit-row-outcome">{meta.label}</span>
+                <span className="shot-edit-row-coord">
+                  {hasCoords ? `${shot.pitch_x}%, ${shot.pitch_y}%` : 'No loc'}
+                </span>
+                <Edit2 size={13} style={{ color: 'var(--color-text-muted)', flexShrink: 0 }} />
+              </button>
+            );
+          })}
         </div>
       </div>
     );
@@ -2002,7 +2662,7 @@ export default function MatchTrackerView({
 
             <button
               type="button"
-              onClick={() => setKeepScreenAwake((v) => !v)}
+              onClick={toggleKeepScreenAwake}
               disabled={!wakeLockSupported}
               className={`btn btn-secondary ${keepScreenAwake ? 'btn-wake-lock-active' : ''}`}
               style={{ padding: '0.35rem 0.6rem', fontSize: '0.75rem' }}
@@ -2400,62 +3060,115 @@ export default function MatchTrackerView({
                     </span>
                   </div>
                 </div>
-                <button onClick={() => setShotModal(null)} className="btn-icon" aria-label="Close">
-                  <X size={20} />
-                </button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                  {shotModal.step === 'pitch' && _attemptEvents.length > 0 && (
+                    <button
+                      type="button"
+                      className={`unified-gk-change-btn ${shotEditMode ? 'is-edit-active' : ''}`}
+                      onClick={() => {
+                        setShotEditMode((v) => !v);
+                        setEditingShot(null);
+                      }}
+                    >
+                      <Edit2 size={12} style={{ display: 'inline', verticalAlign: '-1px', marginRight: '0.25rem' }} />
+                      {shotEditMode ? 'Done Editing' : 'Edit Shots'}
+                    </button>
+                  )}
+                  <button
+                    onClick={() => {
+                      setShotModal(null);
+                      setShotEditMode(false);
+                      setEditingShot(null);
+                    }}
+                    className="btn-icon"
+                    aria-label="Close"
+                  >
+                    <X size={20} />
+                  </button>
+                </div>
               </div>
 
               {/* Stepper */}
-              <div className="shot-stepper">
-                <span className={shotModal.step === 'pitch' ? 'active' : 'done'}>1. Pitch</span>
-                {!shotModal.fromPlayerRow && (
-                  <span className={shotModal.step === 'player' ? 'active' : shotModal.step === 'outcome' ? 'done' : ''}>
-                    2. Player
+              {!shotEditMode && (
+                <div className="shot-stepper">
+                  <span className={shotModal.step === 'pitch' ? 'active' : 'done'}>1. Pitch</span>
+                  {!shotModal.fromPlayerRow && (
+                    <span className={shotModal.step === 'player' ? 'active' : shotModal.step === 'outcome' ? 'done' : ''}>
+                      2. Player
+                    </span>
+                  )}
+                  <span className={shotModal.step === 'outcome' ? 'active' : ''}>
+                    {shotModal.fromPlayerRow ? '2. Outcome' : '3. Outcome'}
                   </span>
-                )}
-                <span className={shotModal.step === 'outcome' ? 'active' : ''}>
-                  {shotModal.fromPlayerRow ? '2. Outcome' : '3. Outcome'}
-                </span>
-              </div>
+                </div>
+              )}
 
               {shotModal.step === 'pitch' && (
                 <div>
-                  <PitchShotMap
-                    value={shotModal.location}
-                    allowFullScroll
-                    onChange={(loc) =>
-                      setShotModal((prev) =>
-                        prev
-                          ? {
-                              ...prev,
-                              location: loc,
-                              step: prev.fromPlayerRow ? 'outcome' : 'player'
-                            }
-                          : prev
-                      )
-                    }
-                    existingShots={_attemptEvents}
-                  />
-                  <div style={{ marginTop: '0.9rem' }}>
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      style={{ width: '100%' }}
-                      onClick={() =>
+                  {(!editingShot || editingShot.isRepositioning) && (
+                    <PitchShotMap
+                      value={editingShot?.isRepositioning ? editingShot.location : shotModal.location}
+                      allowFullScroll
+                      editMode={shotEditMode}
+                      selectedShotId={editingShot?.original?.id || null}
+                      isRepositioning={Boolean(editingShot?.isRepositioning)}
+                      onSelectShot={openEditShot}
+                      onChange={(loc) => {
+                        if (editingShot?.isRepositioning) {
+                          setEditingShot((prev) =>
+                            prev ? { ...prev, location: loc, isRepositioning: false } : prev
+                          );
+                          return;
+                        }
                         setShotModal((prev) =>
                           prev
                             ? {
                                 ...prev,
-                                location: null,
+                                location: loc,
                                 step: prev.fromPlayerRow ? 'outcome' : 'player'
                               }
                             : prev
-                        )
+                        );
+                      }}
+                      existingShots={_attemptEvents}
+                    />
+                  )}
+                  {shotEditMode && editingShot?.isRepositioning && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary mt-3"
+                      style={{ width: '100%' }}
+                      onClick={() =>
+                        setEditingShot((prev) => (prev ? { ...prev, isRepositioning: false } : prev))
                       }
                     >
-                      Skip Location
+                      Cancel Reposition
                     </button>
-                  </div>
+                  )}
+                  {shotEditMode && renderShotEditor()}
+                  {shotEditMode && renderEditableShotsList()}
+                  {!shotEditMode && (
+                    <div style={{ marginTop: '0.9rem' }}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ width: '100%' }}
+                        onClick={() =>
+                          setShotModal((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  location: null,
+                                  step: prev.fromPlayerRow ? 'outcome' : 'player'
+                                }
+                              : prev
+                          )
+                        }
+                      >
+                        Skip Location
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -3257,7 +3970,7 @@ export default function MatchTrackerView({
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
                     <button
                       type="button"
-                      onClick={() => setKeepScreenAwake((v) => !v)}
+                      onClick={toggleKeepScreenAwake}
                       disabled={!wakeLockSupported}
                       className={`unified-wake-btn ${keepScreenAwake ? 'active' : ''}`}
                       title={
@@ -3466,28 +4179,54 @@ export default function MatchTrackerView({
                           <span>Shot Tracker</span>
                           <span className="unified-section-badge shot">{totalAttempts}</span>
                         </div>
-                        {unifiedShotDraft && (
-                          <button
-                            type="button"
-                            className="unified-gk-change-btn"
-                            onClick={() => setUnifiedShotDraft(null)}
-                          >
-                            Reset to Pitch
-                          </button>
-                        )}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                          {unifiedShotDraft && (
+                            <button
+                              type="button"
+                              className="unified-gk-change-btn"
+                              onClick={() => setUnifiedShotDraft(null)}
+                            >
+                              Reset to Pitch
+                            </button>
+                          )}
+                          {!unifiedShotDraft && _attemptEvents.length > 0 && (
+                            <button
+                              type="button"
+                              className={`unified-gk-change-btn ${shotEditMode ? 'is-edit-active' : ''}`}
+                              onClick={() => {
+                                setShotEditMode((v) => !v);
+                                setEditingShot(null);
+                              }}
+                              aria-pressed={shotEditMode}
+                            >
+                              <Edit2 size={12} style={{ display: 'inline', verticalAlign: '-1px', marginRight: '0.25rem' }} />
+                              {shotEditMode ? 'Done Editing' : 'Edit Shots'}
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       <div
                         ref={shotStageRef}
                         style={unifiedShotDraft?.minHeight ? { minHeight: `${unifiedShotDraft.minHeight}px` } : undefined}
                       >
-                        {!unifiedShotDraft && (
+                        {!unifiedShotDraft && (!editingShot || editingShot.isRepositioning) && (
                           <PitchShotMap
-                            value={null}
+                            value={editingShot?.isRepositioning ? editingShot.location : null}
                             defaultScope="full"
                             allowFullScroll
                             existingShots={_attemptEvents}
+                            editMode={shotEditMode}
+                            selectedShotId={editingShot?.original?.id || null}
+                            isRepositioning={Boolean(editingShot?.isRepositioning)}
+                            onSelectShot={openEditShot}
                             onChange={(loc) => {
+                              if (editingShot?.isRepositioning) {
+                                setEditingShot((prev) =>
+                                  prev ? { ...prev, location: loc, isRepositioning: false } : prev
+                                );
+                                return;
+                              }
                               const measuredHeight = shotStageRef.current?.offsetHeight || null;
                               setShowAllShotPlayers(false);
                               setUnifiedShotDraft({
@@ -3499,6 +4238,24 @@ export default function MatchTrackerView({
                             }}
                           />
                         )}
+
+                        {!unifiedShotDraft && shotEditMode && editingShot?.isRepositioning && (
+                          <div style={{ padding: '0 0.55rem', marginTop: '0.65rem' }}>
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              style={{ width: '100%' }}
+                              onClick={() =>
+                                setEditingShot((prev) => (prev ? { ...prev, isRepositioning: false } : prev))
+                              }
+                            >
+                              Cancel Reposition
+                            </button>
+                          </div>
+                        )}
+
+                        {!unifiedShotDraft && shotEditMode && renderShotEditor()}
+                        {!unifiedShotDraft && shotEditMode && renderEditableShotsList()}
 
                         {unifiedShotDraft?.step === 'player' && (
                           <div>

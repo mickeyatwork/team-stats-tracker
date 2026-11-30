@@ -1,0 +1,24 @@
+{
+  "name": "Team Stats Tracker",
+  "short_name": "Stats Tracker",
+  "description": "Matchday tracker, squad management, and real-time football analytics for grassroots and amateur teams.",
+  "start_url": "/team-stats-tracker/",
+  "scope": "/team-stats-tracker/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "/team-stats-tracker/app-icon.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/team-stats-tracker/app-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
