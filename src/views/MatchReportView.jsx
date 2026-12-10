@@ -4,7 +4,11 @@ import TopNav from '../components/TopNav';
 import ConfirmDialog from '../components/ConfirmDialog';
 import PitchShotMap from '../components/PitchShotMap';
 import GoalDetailsModal, { GoalDetailsFields, GoalDetailBadges } from '../components/GoalDetailsModal';
+import SaveDetailsModal, { SaveDetailBadges } from '../components/SaveDetailsModal';
+import DCDetailsModal, { DCDetailBadges } from '../components/DCDetailsModal';
 import { hasAnyGoalDetails } from '../utils/goalDetails';
+import { hasAnySaveDetails } from '../utils/saveDetails';
+import { hasAnyDCDetails } from '../utils/dcDetails';
 import { supabase } from '../supabaseClient';
 import {
   buildTimelineDisplayItems,
@@ -41,6 +45,10 @@ export default function MatchReportView({
   setAllGoalEvents,
   allAttemptEvents = [],
   setAllAttemptEvents,
+  allSaveEvents = [],
+  setAllSaveEvents,
+  allDCEvents = [],
+  setAllDCEvents,
   returnToTournament,
   setReturnToTournament,
   setActiveTournamentName
@@ -58,6 +66,16 @@ export default function MatchReportView({
     if (!activeMatch?.id || !Array.isArray(allAttemptEvents)) return [];
     return allAttemptEvents.filter((e) => String(e.match_id) === String(activeMatch.id));
   });
+  const [saveEvents, setSaveEvents] = useState(() => {
+    if (!activeMatch?.id || !Array.isArray(allSaveEvents)) return [];
+    return allSaveEvents.filter((e) => String(e.match_id) === String(activeMatch.id));
+  });
+  const [dcEvents, setDCEvents] = useState(() => {
+    if (!activeMatch?.id || !Array.isArray(allDCEvents)) return [];
+    return allDCEvents.filter((e) => String(e.match_id) === String(activeMatch.id));
+  });
+  const [editingSaveEvent, setEditingSaveEvent] = useState(null);
+  const [editingDCEvent, setEditingDCEvent] = useState(null);
   const [shotFilterPlayer, setShotFilterPlayer] = useState('ALL');
   const [shotFilterResult, setShotFilterResult] = useState('ALL');
   const [selectedShotId, setSelectedShotId] = useState(null);
@@ -254,12 +272,51 @@ export default function MatchReportView({
         setShootoutEvents([]);
       }
     };
+    const fetchSaveAndDCEvents = async () => {
+      try {
+        const { data, error } = await supabase
+          .from('save_events')
+          .select('*')
+          .eq('match_id', activeMatch.id)
+          .order('created_at', { ascending: true });
+        if (!error && Array.isArray(data)) {
+          setSaveEvents(data);
+          if (setAllSaveEvents) {
+            setAllSaveEvents((prev) => {
+              const others = (prev || []).filter((e) => String(e.match_id) !== String(activeMatch.id));
+              return [...others, ...data];
+            });
+          }
+        }
+      } catch {
+        // save_events table may not exist
+      }
+      try {
+        const { data, error } = await supabase
+          .from('dc_events')
+          .select('*')
+          .eq('match_id', activeMatch.id)
+          .order('created_at', { ascending: true });
+        if (!error && Array.isArray(data)) {
+          setDCEvents(data);
+          if (setAllDCEvents) {
+            setAllDCEvents((prev) => {
+              const others = (prev || []).filter((e) => String(e.match_id) !== String(activeMatch.id));
+              return [...others, ...data];
+            });
+          }
+        }
+      } catch {
+        // dc_events table may not exist
+      }
+    };
     setShotFilterPlayer('ALL');
     setShotFilterResult('ALL');
     setSelectedShotId(null);
     fetchGoalEvents();
     fetchAttemptEvents();
     fetchShootoutEvents();
+    fetchSaveAndDCEvents();
   }, [activeMatch?.id]);
 
   if (!activeMatch) return null;
@@ -271,6 +328,10 @@ export default function MatchReportView({
   const showPotm = isFeatureEnabled(teamInfo, FEATURE_KEYS.PLAYER_OF_THE_MATCH);
   const showCaptain = isFeatureEnabled(teamInfo, FEATURE_KEYS.CAPTAIN);
   const showGoalDetails = isFeatureEnabled(teamInfo, FEATURE_KEYS.GOAL_DETAILS);
+  const showConcededGoalDetails = isFeatureEnabled(teamInfo, FEATURE_KEYS.CONCEDED_GOAL_DETAILS);
+  const showSaveDetails = isFeatureEnabled(teamInfo, FEATURE_KEYS.SAVE_DETAILS);
+  const showDCDetails = showDC && isFeatureEnabled(teamInfo, FEATURE_KEYS.DC_DETAILS);
+  const showDCHighlights = showDCDetails && isFeatureEnabled(teamInfo, FEATURE_KEYS.DC_HIGHLIGHTS);
   const perfWeights = getPerformanceWeights(teamInfo);
   const isCleanSheet = activeMatch.opponent_goals === 0 && !activeMatch.hide_score;
   const savedRoles = getSavedMatchRoles(activeMatch.id);
@@ -797,6 +858,40 @@ export default function MatchReportView({
     setEditingGoalDetailsEvent(null);
   };
 
+  const handleUpdateSaveDetails = async (eventId, details) => {
+    if (isFinished) return;
+    const clean = { save_type: details.save_type || null, shot_situation: details.shot_situation || null };
+    setSaveEvents((prev) => prev.map((e) => (e.id === eventId ? { ...e, ...clean } : e)));
+    if (setAllSaveEvents) {
+      setAllSaveEvents((prev) => (prev || []).map((e) => (e.id === eventId ? { ...e, ...clean } : e)));
+    }
+    if (eventId && !String(eventId).startsWith('local-') && !isOfflineId(activeMatch.id)) {
+      try {
+        await supabase.from('save_events').update(clean).eq('id', eventId);
+      } catch (err) {
+        console.warn('Error updating save details:', err);
+      }
+    }
+    setEditingSaveEvent(null);
+  };
+
+  const handleUpdateDCDetails = async (eventId, details) => {
+    if (isFinished) return;
+    const clean = { dc_type: details.dc_type || null, dc_highlight: details.dc_highlight || null };
+    setDCEvents((prev) => prev.map((e) => (e.id === eventId ? { ...e, ...clean } : e)));
+    if (setAllDCEvents) {
+      setAllDCEvents((prev) => (prev || []).map((e) => (e.id === eventId ? { ...e, ...clean } : e)));
+    }
+    if (eventId && !String(eventId).startsWith('local-') && !isOfflineId(activeMatch.id)) {
+      try {
+        await supabase.from('dc_events').update(clean).eq('id', eventId);
+      } catch (err) {
+        console.warn('Error updating DC details:', err);
+      }
+    }
+    setEditingDCEvent(null);
+  };
+
   // Add new goal
   const handleAddGoal = async () => {
     if (isFinished) return;
@@ -831,6 +926,9 @@ export default function MatchReportView({
       if (newGoalFinishType) payload.finish_type = newGoalFinishType;
       if (newGoalSource) payload.goal_source = newGoalSource;
       if (newGoalFinishStyle) payload.finish_style = newGoalFinishStyle;
+      if (newGoalNote?.trim()) payload.goal_note = newGoalNote.trim();
+    } else if (isOpponent && showConcededGoalDetails) {
+      if (newGoalSource) payload.goal_source = newGoalSource;
       if (newGoalNote?.trim()) payload.goal_note = newGoalNote.trim();
     }
 
@@ -1270,12 +1368,12 @@ export default function MatchReportView({
                             </div>
                           </>
                         )}
-                        {!isOpponent && <GoalDetailBadges event={item} />}
+                        <GoalDetailBadges event={item} />
                       </div>
 
                       {!isFinished && (
                         <div className="timeline-actions">
-                          {showGoalDetails && !isOpponent && (
+                          {((!isOpponent && showGoalDetails) || (isOpponent && showConcededGoalDetails)) && (
                             <button
                               type="button"
                               className={`btn-timeline-tag ${hasAnyGoalDetails(item) ? 'has-tags' : ''}`}
@@ -1392,6 +1490,100 @@ export default function MatchReportView({
             </div>
           )}
         </div>
+
+        {/* Goalkeeper Saves Log (shown when save_events exist for this match) */}
+        {saveEvents.length > 0 && (
+          <div className="card mb-4">
+            <div className="flex-between mb-3" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <Shield size={18} color="var(--color-primary)" />
+                <div>
+                  <h3 className="title-md" style={{ margin: 0 }}>Goalkeeper Saves Log</h3>
+                  <span style={{ fontSize: '0.74rem', color: 'var(--color-text-muted)', fontWeight: 600 }}>
+                    {saveEvents.length} {saveEvents.length === 1 ? 'save' : 'saves'} logged
+                  </span>
+                </div>
+              </div>
+            </div>
+            <div className="defensive-log-list">
+              {saveEvents.map((evt, idx) => {
+                const gk = squad.find((p) => String(p.id) === String(evt.player_id));
+                return (
+                  <div key={evt.id || idx} className="defensive-log-row">
+                    <span className="match-shot-num">#{idx + 1}</span>
+                    <div className="defensive-log-body">
+                      <span className="defensive-log-player">{gk ? gk.name : 'Goalkeeper'}</span>
+                      {hasAnySaveDetails(evt) ? (
+                        <SaveDetailBadges event={evt} />
+                      ) : (
+                        <span style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', fontStyle: 'italic' }}>
+                          Untagged
+                        </span>
+                      )}
+                    </div>
+                    {!isFinished && showSaveDetails && (
+                      <button
+                        type="button"
+                        className={`btn-timeline-tag ${hasAnySaveDetails(evt) ? 'has-tags' : ''}`}
+                        onClick={() => setEditingSaveEvent(evt)}
+                        title={hasAnySaveDetails(evt) ? 'Edit save details' : 'Tag save details'}
+                      >
+                        <Tag size={12} />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Defensive Contributions Log (shown when dc_events exist for this match) */}
+        {dcEvents.length > 0 && (
+          <div className="card mb-4">
+            <div className="flex-between mb-3" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <ShieldCheck size={18} color="#0891b2" />
+                <div>
+                  <h3 className="title-md" style={{ margin: 0 }}>Defensive Contributions Log</h3>
+                  <span style={{ fontSize: '0.74rem', color: 'var(--color-text-muted)', fontWeight: 600 }}>
+                    {dcEvents.length} {dcEvents.length === 1 ? 'action' : 'actions'} logged
+                  </span>
+                </div>
+              </div>
+            </div>
+            <div className="defensive-log-list">
+              {dcEvents.map((evt, idx) => {
+                const pl = squad.find((p) => String(p.id) === String(evt.player_id));
+                return (
+                  <div key={evt.id || idx} className="defensive-log-row">
+                    <span className="match-shot-num">#{idx + 1}</span>
+                    <div className="defensive-log-body">
+                      <span className="defensive-log-player">{pl ? pl.name : 'Unknown Player'}</span>
+                      {hasAnyDCDetails(evt) ? (
+                        <DCDetailBadges event={evt} />
+                      ) : (
+                        <span style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', fontStyle: 'italic' }}>
+                          Untagged
+                        </span>
+                      )}
+                    </div>
+                    {!isFinished && showDCDetails && (
+                      <button
+                        type="button"
+                        className={`btn-timeline-tag ${hasAnyDCDetails(evt) ? 'has-tags' : ''}`}
+                        onClick={() => setEditingDCEvent(evt)}
+                        title={hasAnyDCDetails(evt) ? 'Edit DC details' : 'Tag DC details'}
+                      >
+                        <Tag size={12} />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Penalty Shootout Section (shown only if shootout kicks were recorded) */}
         {shootoutEvents.length > 0 && (
@@ -1929,9 +2121,23 @@ export default function MatchReportView({
                   )}
                 </>
               ) : (
-                <p style={{ fontSize: '0.875rem', color: 'var(--color-text-muted)', marginBottom: '1.5rem' }}>
-                  This will add an opposition goal for <strong>{activeMatch.opponent}</strong> at the end of the timeline and increment the opponent score.
-                </p>
+                <>
+                  <p style={{ fontSize: '0.875rem', color: 'var(--color-text-muted)', marginBottom: showConcededGoalDetails ? '1rem' : '1.5rem' }}>
+                    This will add an opposition goal for <strong>{activeMatch.opponent}</strong> at the end of the timeline and increment the opponent score.
+                  </p>
+                  {showConcededGoalDetails && (
+                    <div style={{ borderTop: '1px solid var(--color-border-light)', paddingTop: '0.75rem', marginBottom: '1rem' }}>
+                      <GoalDetailsFields
+                        compact
+                        variant="conceded"
+                        goalSource={newGoalSource}
+                        onChangeGoalSource={setNewGoalSource}
+                        goalNote={newGoalNote}
+                        onChangeGoalNote={setNewGoalNote}
+                      />
+                    </div>
+                  )}
+                </>
               )}
             </div>
 
@@ -1959,7 +2165,8 @@ export default function MatchReportView({
       <GoalDetailsModal
         isOpen={Boolean(editingGoalDetailsEvent)}
         mode="edit"
-        title="Edit Goal Details"
+        variant={editingGoalDetailsEvent?.isOpponent ? 'conceded' : 'team'}
+        title={editingGoalDetailsEvent?.isOpponent ? 'Edit Conceded Goal Details' : 'Edit Goal Details'}
         subtitle={
           editingGoalDetailsEvent
             ? `Goal #${editingGoalDetailsEvent.orderNumber} — ${editingGoalDetailsEvent.scorerName}`
@@ -1975,6 +2182,43 @@ export default function MatchReportView({
           }
         }}
         onClose={() => setEditingGoalDetailsEvent(null)}
+      />
+
+      {/* Save Details Edit Modal */}
+      <SaveDetailsModal
+        isOpen={Boolean(editingSaveEvent)}
+        mode="edit"
+        title="Edit Save Details"
+        subtitle={
+          editingSaveEvent
+            ? squad.find((p) => String(p.id) === String(editingSaveEvent.player_id))?.name || 'Goalkeeper'
+            : ''
+        }
+        initialSaveType={editingSaveEvent?.save_type}
+        initialShotSituation={editingSaveEvent?.shot_situation}
+        onSave={(details) => {
+          if (editingSaveEvent) handleUpdateSaveDetails(editingSaveEvent.id, details);
+        }}
+        onClose={() => setEditingSaveEvent(null)}
+      />
+
+      {/* DC Details Edit Modal */}
+      <DCDetailsModal
+        isOpen={Boolean(editingDCEvent)}
+        mode="edit"
+        showHighlights={showDCHighlights}
+        title="Edit Defensive Action"
+        subtitle={
+          editingDCEvent
+            ? squad.find((p) => String(p.id) === String(editingDCEvent.player_id))?.name || 'Player'
+            : ''
+        }
+        initialDCType={editingDCEvent?.dc_type}
+        initialDCHighlight={editingDCEvent?.dc_highlight}
+        onSave={(details) => {
+          if (editingDCEvent) handleUpdateDCDetails(editingDCEvent.id, details);
+        }}
+        onClose={() => setEditingDCEvent(null)}
       />
 
       {/* Player of the Match Modal */}

@@ -73,12 +73,16 @@ export default function App() {
   const [matches, setMatches] = useState([]);
   const [goalEvents, setGoalEvents] = useState([]);
   const [attemptEvents, setAttemptEvents] = useState([]);
+  const [saveEvents, setSaveEvents] = useState([]);
+  const [dcEvents, setDCEvents] = useState([]);
 
   // All-Seasons Data State (for "All Time (All Seasons)" analytics view)
   const [allSeasonsSquad, setAllSeasonsSquad] = useState([]);
   const [allSeasonsMatches, setAllSeasonsMatches] = useState([]);
   const [allSeasonsGoalEvents, setAllSeasonsGoalEvents] = useState([]);
   const [allSeasonsAttemptEvents, setAllSeasonsAttemptEvents] = useState([]);
+  const [allSeasonsSaveEvents, setAllSeasonsSaveEvents] = useState([]);
+  const [allSeasonsDCEvents, setAllSeasonsDCEvents] = useState([]);
 
   // Navigation State (restored from localStorage so locking phone / tab reload keeps place)
   const [currentView, setCurrentView] = useState(() => initialNavStateRef.current?.currentView || 'matches');
@@ -462,6 +466,20 @@ export default function App() {
         } catch {
           // attempt_events table may not exist in older deployments
         }
+        let rawSaveEvents = [];
+        try {
+          const { data: saveData, error: saveErr } = await supabase.from('save_events').select('*');
+          if (!saveErr && Array.isArray(saveData)) rawSaveEvents = saveData;
+        } catch {
+          // save_events table may not exist in older deployments
+        }
+        let rawDCEvents = [];
+        try {
+          const { data: dcData, error: dcErr } = await supabase.from('dc_events').select('*');
+          if (!dcErr && Array.isArray(dcData)) rawDCEvents = dcData;
+        } catch {
+          // dc_events table may not exist in older deployments
+        }
 
         const enrichMatchesList = (rawMatches) =>
           rawMatches.map((m) => {
@@ -515,9 +533,13 @@ export default function App() {
 
         const currentMatchIdSet = new Set(matchesWithStats.map((m) => String(m.id)));
         const currentAttemptEvents = rawAttemptEvents.filter((e) => currentMatchIdSet.has(String(e.match_id)));
+        const currentSaveEvents = rawSaveEvents.filter((e) => currentMatchIdSet.has(String(e.match_id)));
+        const currentDCEvents = rawDCEvents.filter((e) => currentMatchIdSet.has(String(e.match_id)));
 
         setGoalEvents(resolvedCurrentEvents);
         setAttemptEvents(currentAttemptEvents);
+        setSaveEvents(currentSaveEvents);
+        setDCEvents(currentDCEvents);
         setMatches(matchesWithStats);
         saveOfflineTeamDataCache(teamInfo.id, { squad: squadData ? squadData.filter((p) => p.team_id === teamInfo.id || (!p.team_id && teamInfo.id === legacyTeamId)) : squad, matches: matchesWithStats });
 
@@ -529,10 +551,14 @@ export default function App() {
         const resolvedAllSeasonsEvents = resolveEventsForMatches(allMatchesWithStats);
         const allMatchIdSet = new Set(allMatchesWithStats.map((m) => String(m.id)));
         const allAttemptEvents = rawAttemptEvents.filter((e) => allMatchIdSet.has(String(e.match_id)));
+        const allSaveEvents = rawSaveEvents.filter((e) => allMatchIdSet.has(String(e.match_id)));
+        const allDCEvents = rawDCEvents.filter((e) => allMatchIdSet.has(String(e.match_id)));
 
         setAllSeasonsMatches(allMatchesWithStats);
         setAllSeasonsGoalEvents(resolvedAllSeasonsEvents);
         setAllSeasonsAttemptEvents(allAttemptEvents);
+        setAllSeasonsSaveEvents(allSaveEvents);
+        setAllSeasonsDCEvents(allDCEvents);
       } else {
         // Offline fallback using cached team data + dirty offline queue
         const cached = getOfflineTeamDataCache(teamInfo.id);
@@ -811,10 +837,14 @@ export default function App() {
           setCurrentView={setCurrentView}
           goalEvents={goalEvents}
           attemptEvents={attemptEvents}
+          saveEvents={saveEvents}
+          dcEvents={dcEvents}
           allSeasonsMatches={allSeasonsMatches}
           allSeasonsSquad={allSeasonsSquad}
           allSeasonsGoalEvents={allSeasonsGoalEvents}
           allSeasonsAttemptEvents={allSeasonsAttemptEvents}
+          allSeasonsSaveEvents={allSeasonsSaveEvents}
+          allSeasonsDCEvents={allSeasonsDCEvents}
         />
       );
     }
@@ -861,6 +891,10 @@ export default function App() {
           setAllGoalEvents={setGoalEvents}
           allAttemptEvents={attemptEvents}
           setAllAttemptEvents={setAttemptEvents}
+          allSaveEvents={saveEvents}
+          setAllSaveEvents={setSaveEvents}
+          allDCEvents={dcEvents}
+          setAllDCEvents={setDCEvents}
           returnToTournament={returnToTournament}
           setReturnToTournament={setReturnToTournament}
           setActiveTournamentName={setActiveTournamentName}
@@ -882,6 +916,10 @@ export default function App() {
           setAllGoalEvents={setGoalEvents}
           allAttemptEvents={attemptEvents}
           setAllAttemptEvents={setAttemptEvents}
+          allSaveEvents={saveEvents}
+          setAllSaveEvents={setSaveEvents}
+          allDCEvents={dcEvents}
+          setAllDCEvents={setDCEvents}
           returnToTournament={returnToTournament}
           setReturnToTournament={setReturnToTournament}
           setActiveTournamentName={setActiveTournamentName}

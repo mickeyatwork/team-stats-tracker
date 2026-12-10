@@ -5461,3 +5461,76 @@ body {
 .goal-style-stat-chip strong {
   font-weight: 800;
 }
+
+/* ============================================================
+   Defensive & Save Details (Mid-Match Toggle, Edit DCs & Logs)
+   ============================================================ */
+
+.dc-details-live-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.22rem 0.52rem;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-card);
+  color: var(--color-text-muted);
+  font-size: 0.7rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.dc-details-live-toggle.active {
+  border-color: #0891b2;
+  background: rgba(8, 145, 178, 0.12);
+  color: #0891b2;
+}
+
+.dc-details-live-dot {
+  width: 0.42rem;
+  height: 0.42rem;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.55;
+}
+
+.dc-details-live-toggle.active .dc-details-live-dot {
+  opacity: 1;
+}
+
+.dc-edit-list,
+.defensive-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.dc-edit-row,
+.defensive-log-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.45rem 0.65rem;
+  border: 1px solid var(--color-border-light);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-card);
+}
+
+.dc-edit-row-info,
+.defensive-log-body {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  flex: 1;
+  min-width: 0;
+}
+
+.dc-edit-row-name,
+.defensive-log-player {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--color-text-main);
+}

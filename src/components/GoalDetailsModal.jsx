@@ -23,34 +23,38 @@ export function GoalDetailsFields({
   onChangeFinishStyle,
   goalNote,
   onChangeGoalNote,
+  variant = 'team', // 'team' | 'conceded'
   compact = false
 }) {
   const toggleValue = (current, next, setter) => {
     setter(current === next ? null : next);
   };
+  const isConceded = variant === 'conceded';
 
   return (
     <div className={`goal-details-fields ${compact ? 'compact' : ''}`}>
-      {/* Scored With */}
-      <div className="goal-details-section">
-        <div className="goal-details-section-label">Scored With</div>
-        <div className="goal-detail-pill-grid cols-2">
-          {FINISH_TYPES.map((item) => {
-            const selected = finishType === item.key;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                className={`goal-detail-pill ${selected ? 'selected' : ''}`}
-                style={selected ? { borderColor: item.color, background: `${item.color}18`, color: item.color } : undefined}
-                onClick={() => toggleValue(finishType, item.key, onChangeFinishType)}
-              >
-                {item.label}
-              </button>
-            );
-          })}
+      {/* Scored With (team goals only) */}
+      {!isConceded && (
+        <div className="goal-details-section">
+          <div className="goal-details-section-label">Scored With</div>
+          <div className="goal-detail-pill-grid cols-2">
+            {FINISH_TYPES.map((item) => {
+              const selected = finishType === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  className={`goal-detail-pill ${selected ? 'selected' : ''}`}
+                  style={selected ? { borderColor: item.color, background: `${item.color}18`, color: item.color } : undefined}
+                  onClick={() => toggleValue(finishType, item.key, onChangeFinishType)}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Build-Up */}
       <div className="goal-details-section">
@@ -93,29 +97,31 @@ export function GoalDetailsFields({
         </div>
       </div>
 
-      {/* Finish Style / Highlights */}
-      <div className="goal-details-section">
-        <div className="goal-details-section-label">
-          <Sparkles size={12} style={{ verticalAlign: '-1px', marginRight: '0.25rem' }} />
-          Finish Style (Optional)
+      {/* Finish Style / Highlights (team goals only) */}
+      {!isConceded && (
+        <div className="goal-details-section">
+          <div className="goal-details-section-label">
+            <Sparkles size={12} style={{ verticalAlign: '-1px', marginRight: '0.25rem' }} />
+            Finish Style (Optional)
+          </div>
+          <div className="goal-detail-pill-wrap">
+            {FINISH_STYLES.map((item) => {
+              const selected = finishStyle === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  className={`goal-detail-pill ${selected ? 'selected' : ''}`}
+                  style={selected ? { borderColor: item.color, background: `${item.color}18`, color: item.color } : undefined}
+                  onClick={() => toggleValue(finishStyle, item.key, onChangeFinishStyle)}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
-        <div className="goal-detail-pill-wrap">
-          {FINISH_STYLES.map((item) => {
-            const selected = finishStyle === item.key;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                className={`goal-detail-pill ${selected ? 'selected' : ''}`}
-                style={selected ? { borderColor: item.color, background: `${item.color}18`, color: item.color } : undefined}
-                onClick={() => toggleValue(finishStyle, item.key, onChangeFinishStyle)}
-              >
-                {item.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      )}
 
       {/* Optional Note */}
       <div className="goal-details-section" style={{ marginBottom: 0 }}>
@@ -126,7 +132,7 @@ export function GoalDetailsFields({
           type="text"
           className="input"
           maxLength={120}
-          placeholder="e.g. Top bins off the crossbar"
+          placeholder={isConceded ? 'e.g. Unmarked at back post' : 'e.g. Top bins off the crossbar'}
           value={goalNote || ''}
           onChange={(e) => onChangeGoalNote(e.target.value)}
           style={{ fontSize: '0.85rem', padding: '0.5rem 0.7rem' }}
@@ -194,6 +200,7 @@ export default function GoalDetailsModal({
   initialGoalSource = null,
   initialFinishStyle = null,
   initialGoalNote = '',
+  variant = 'team', // 'team' | 'conceded'
   mode = 'capture', // 'capture' | 'edit'
   onSave,
   onSkip,
@@ -295,6 +302,7 @@ export default function GoalDetailsModal({
         {/* Scrollable body */}
         <div style={{ overflowY: 'auto', flex: 1, paddingRight: '0.15rem', marginBottom: '0.85rem' }}>
           <GoalDetailsFields
+            variant={variant}
             finishType={finishType}
             onChangeFinishType={setFinishType}
             goalSource={goalSource}
