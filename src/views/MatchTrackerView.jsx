@@ -3,9 +3,10 @@ import { Plus, Target, Award, Shield, CheckCircle, EyeOff, Edit2, Check, X, User
 import TopNav from '../components/TopNav';
 import PitchShotMap from '../components/PitchShotMap';
 import GoalDetailsModal, { GoalDetailsFields, GoalDetailBadges } from '../components/GoalDetailsModal';
-import SaveDetailsModal from '../components/SaveDetailsModal';
+import SaveDetailsModal, { SaveDetailBadges } from '../components/SaveDetailsModal';
 import DCDetailsModal, { DCDetailBadges } from '../components/DCDetailsModal';
 import { hasAnyGoalDetails } from '../utils/goalDetails';
+import { hasAnySaveDetails } from '../utils/saveDetails';
 import { hasAnyDCDetails } from '../utils/dcDetails';
 import { supabase } from '../supabaseClient';
 import {
@@ -80,6 +81,9 @@ export default function MatchTrackerView({
   const [editingGoalDetailsEvent, setEditingGoalDetailsEvent] = useState(null);
   const [pendingConcededGoalEvent, setPendingConcededGoalEvent] = useState(null);
   const [pendingSaveEvent, setPendingSaveEvent] = useState(null);
+  const [editingSaveEvent, setEditingSaveEvent] = useState(null);
+  const [saveEditMode, setSaveEditMode] = useState(false);
+  const [saveDetailsLiveEnabled, setSaveDetailsLiveEnabled] = useState(true);
   const [pendingDCEvent, setPendingDCEvent] = useState(null);
   const [editingDCEvent, setEditingDCEvent] = useState(null);
   const [dcEditMode, setDcEditMode] = useState(false);
@@ -497,7 +501,9 @@ export default function MatchTrackerView({
         }
         setSaveEvents((prev) => [...prev, resolvedSaveEvt]);
         if (setAllSaveEvents) setAllSaveEvents((prev) => [...(prev || []), resolvedSaveEvt]);
-        setPendingSaveEvent(resolvedSaveEvt);
+        if (saveDetailsLiveEnabled) {
+          setPendingSaveEvent(resolvedSaveEvt);
+        }
       } else if (delta < 0) {
         const matchingSaves = saveEvents.filter((e) => String(e.player_id) === String(playerId));
         const latestSave = matchingSaves[matchingSaves.length - 1];
@@ -1398,6 +1404,44 @@ export default function MatchTrackerView({
       }
     }
     setPendingSaveEvent(null);
+    setEditingSaveEvent(null);
+  };
+
+  const handleDeleteSaveEvent = async (saveEvt) => {
+    if (!saveEvt) return;
+    setSaveEvents((prev) => prev.filter((e) => e.id !== saveEvt.id));
+    if (setAllSaveEvents) {
+      setAllSaveEvents((prev) => (prev || []).filter((e) => e.id !== saveEvt.id));
+    }
+    if (!String(saveEvt.id).startsWith('local-') && !isOfflineId(activeMatch.id)) {
+      try {
+        await supabase.from('save_events').delete().eq('id', saveEvt.id);
+      } catch {
+        // ignore
+      }
+    }
+    const m = matches.find((x) => x.id === activeMatch.id);
+    if (m && saveEvt.player_id && m.stats[saveEvt.player_id]) {
+      const st = m.stats[saveEvt.player_id];
+      const nextSaves = Math.max(0, (st.saves || 0) - 1);
+      setMatches((prev) =>
+        prev.map((match) =>
+          match.id !== activeMatch.id
+            ? match
+            : {
+                ...match,
+                stats: {
+                  ...match.stats,
+                  [saveEvt.player_id]: { ...st, saves: nextSaves }
+                }
+              }
+        )
+      );
+      await upsertPlayerStatImmediate(activeMatch.id, saveEvt.player_id, {
+        ...st,
+        saves: nextSaves
+      });
+    }
   };
 
   const handleUpdateDCDetails = async (eventId, details) => {
@@ -4176,6 +4220,24 @@ export default function MatchTrackerView({
           onSkip={() => setPendingSaveEvent(null)}
         />
 
+        {/* Save Details Edit Modal */}
+        <SaveDetailsModal
+          isOpen={Boolean(editingSaveEvent)}
+          mode="edit"
+          title="Edit Save Details"
+          subtitle={
+            editingSaveEvent
+              ? playersInMatch.find((p) => String(p.id) === String(editingSaveEvent.player_id))?.name || 'Goalkeeper'
+              : ''
+          }
+          initialSaveType={editingSaveEvent?.save_type}
+          initialShotSituation={editingSaveEvent?.shot_situation}
+          onSave={(details) => {
+            if (editingSaveEvent) handleUpdateSaveDetails(editingSaveEvent.id, details);
+          }}
+          onClose={() => setEditingSaveEvent(null)}
+        />
+
         {/* DC Details Capture Modal */}
         <DCDetailsModal
           isOpen={Boolean(pendingDCEvent)}
@@ -4887,21 +4949,91 @@ export default function MatchTrackerView({
 
                   {/* 1. Goalkeeper Save Bar */}
                   <section className="unified-section unified-save-bar">
-                    <div className="unified-section-header">
+                    <div className="unified-section-header" style={{ flexWrap: 'wrap', gap: '0.4rem' }}>
                       <div className="unified-section-title">
                         <Shield size={16} style={{ color: '#b45309' }} />
                         <span>Goalkeeper Saves</span>
                       </div>
-                      <button
-                        type="button"
-                        className="unified-gk-change-btn"
-                        onClick={() => setShowGkDialog(true)}
-                      >
-                        {goalkeepers.length > 0 ? 'Change GK' : 'Set Goalkeeper'}
-                      </button>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                        {showSaveDetails && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setSaveDetailsLiveEnabled((v) => !v)}
+                              className={`dc-details-live-toggle ${saveDetailsLiveEnabled ? 'active' : ''}`}
+                              title={saveDetailsLiveEnabled ? 'Save Details prompt is ON — tap to switch to instant 1-tap Save' : 'Save Details prompt is OFF — tap to re-enable'}
+                              aria-pressed={saveDetailsLiveEnabled}
+                            >
+                              <span className="dc-details-live-dot" />
+                              Details {saveDetailsLiveEnabled ? 'On' : 'Off'}
+                            </button>
+                            {saveEvents.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setSaveEditMode((v) => !v)}
+                                className={`unified-gk-change-btn ${saveEditMode ? 'is-edit-active' : ''}`}
+                              >
+                                {saveEditMode ? 'Done' : 'Edit Saves'}
+                              </button>
+                            )}
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          className="unified-gk-change-btn"
+                          onClick={() => setShowGkDialog(true)}
+                        >
+                          {goalkeepers.length > 0 ? 'Change GK' : 'Set Goalkeeper'}
+                        </button>
+                      </div>
                     </div>
 
-                    {goalkeepers.length === 0 ? (
+                    {saveEditMode && showSaveDetails ? (
+                      <div className="dc-edit-list">
+                        {saveEvents.length === 0 ? (
+                          <div className="unified-gk-empty" style={{ textAlign: 'center', padding: '0.65rem' }}>
+                            No saves logged yet.
+                          </div>
+                        ) : (
+                          [...saveEvents].reverse().map((evt, idx) => {
+                            const gkObj = playersInMatch.find((p) => String(p.id) === String(evt.player_id));
+                            return (
+                              <div key={evt.id || idx} className="dc-edit-row">
+                                <div className="dc-edit-row-info">
+                                  <span className="dc-edit-row-name">
+                                    {gkObj ? gkObj.name : 'Goalkeeper'}
+                                  </span>
+                                  {hasAnySaveDetails(evt) ? (
+                                    <SaveDetailBadges event={evt} />
+                                  ) : (
+                                    <span style={{ fontSize: '0.7rem', color: 'var(--color-text-muted)', fontStyle: 'italic' }}>
+                                      Untagged
+                                    </span>
+                                  )}
+                                </div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
+                                  <button
+                                    type="button"
+                                    className="unified-gk-change-btn"
+                                    onClick={() => setEditingSaveEvent(evt)}
+                                  >
+                                    <Tag size={11} /> Edit
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn-timeline-del"
+                                    onClick={() => handleDeleteSaveEvent(evt)}
+                                    title="Remove save event"
+                                  >
+                                    <Trash2 size={13} />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    ) : goalkeepers.length === 0 ? (
                       <div className="unified-gk-empty">
                         <span>Assign a goalkeeper to record saves in 1 tap.</span>
                       </div>
