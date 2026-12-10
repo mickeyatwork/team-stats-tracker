@@ -4891,6 +4891,45 @@ body {
   color: var(--color-text-muted);
 }
 
+/* Half-Time Matrix, Half Splits & Streaks */
+.ht-matrix-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.6rem;
+  margin-bottom: 0.6rem;
+}
+
+.ht-split-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.6rem;
+}
+
+.streak-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.6rem;
+}
+
+@media (max-width: 680px) {
+  .ht-matrix-grid,
+  .ht-split-grid {
+    grid-template-columns: 1fr;
+  }
+  .streak-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.ht-matrix-card,
+.streak-box {
+  background: var(--color-bg-body);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: 0.7rem 0.85rem;
+}
+
+
 
 
 

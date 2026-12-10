@@ -1207,8 +1207,8 @@ export default function MatchReportView({
                             className="timeline-period-select"
                             value={item.period || '1H'}
                             onChange={(e) => handleChangeGoalPeriod(item.id, e.target.value)}
-                            title="Change match period for this goal"
-                            aria-label="Goal period"
+                            title="Change match half for this goal"
+                            aria-label="Goal half"
                           >
                             {allowedPeriods.map((p) => (
                               <option key={p} value={p}>{PERIOD_SHORT_LABELS[p]}</option>

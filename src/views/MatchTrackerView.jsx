@@ -2578,7 +2578,7 @@ export default function MatchTrackerView({
                 setShowExtraTimePeriods(true);
                 changeMatchPeriod('ET1');
               }}
-              title="Enable Extra Time periods"
+              title="Enable Extra Time halves"
             >
               + ET
             </button>
@@ -2707,8 +2707,8 @@ export default function MatchTrackerView({
                             className="timeline-period-select"
                             value={goal.period || '1H'}
                             onChange={(e) => handleChangeGoalPeriod(goal.id, e.target.value)}
-                            title="Change match period for this goal"
-                            aria-label="Goal period"
+                            title="Change match half for this goal"
+                            aria-label="Goal half"
                           >
                             {allowedPeriods.map((p) => (
                               <option key={p} value={p}>{PERIOD_SHORT_LABELS[p]}</option>
@@ -4267,7 +4267,7 @@ export default function MatchTrackerView({
                     <div className="unified-section-header">
                       <div className="unified-section-title">
                         <Clock size={16} style={{ color: 'var(--color-primary)' }} />
-                        <span>Match Period</span>
+                        <span>Match Half</span>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
                         {timeline.length > 0 && (
@@ -4275,9 +4275,9 @@ export default function MatchTrackerView({
                             type="button"
                             className="unified-gk-change-btn"
                             onClick={() => setShowPeriodEditorModal(true)}
-                            title="Retroactively adjust which period goals occurred in"
+                            title="Retroactively adjust which half goals occurred in"
                           >
-                            Edit Periods
+                            Edit Halves
                           </button>
                         )}
                         {isCupOrTourney && (
@@ -4973,7 +4973,7 @@ export default function MatchTrackerView({
             <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '460px' }}>
               <div className="flex-between mb-3">
                 <div>
-                  <h3 className="title-md" style={{ marginBottom: 0 }}>Edit Goal Periods</h3>
+                  <h3 className="title-md" style={{ marginBottom: 0 }}>Edit Goal Halves</h3>
                   <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', fontWeight: 600 }}>
                     Adjust which half each goal was scored in
                   </span>

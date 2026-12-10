@@ -48,11 +48,11 @@ export function buildTimelineDisplayItems(timeline = []) {
     if (prevPeriod && curPeriod !== prevPeriod) {
       let label = PERIOD_LABELS[curPeriod] || curPeriod;
       if (prevPeriod === '1H' && curPeriod === '2H') {
-        label = `Half-Time · HT ${lastTeamScore} - ${lastOppScore}`;
+        label = `HT ${lastTeamScore} - ${lastOppScore}`;
       } else if ((prevPeriod === '1H' || prevPeriod === '2H') && (curPeriod === 'ET1' || curPeriod === 'ET2')) {
-        label = `End of Normal Time · ${lastTeamScore} - ${lastOppScore}`;
+        label = `FT ${lastTeamScore} - ${lastOppScore}`;
       } else if (prevPeriod === 'ET1' && curPeriod === 'ET2') {
-        label = `ET Half-Time · ${lastTeamScore} - ${lastOppScore}`;
+        label = `ET HT ${lastTeamScore} - ${lastOppScore}`;
       }
       items.push({
         type: 'divider',
@@ -63,8 +63,8 @@ export function buildTimelineDisplayItems(timeline = []) {
       // First goal of the match happened in 2H or ET (0-0 at HT)
       const label =
         curPeriod === '2H'
-          ? 'Half-Time · HT 0 - 0'
-          : `End of Normal Time · 0 - 0`;
+          ? 'HT 0 - 0'
+          : 'FT 0 - 0';
       items.push({
         type: 'divider',
         key: `divider-start-${curPeriod}-${idx}`,
