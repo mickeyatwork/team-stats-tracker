@@ -13,7 +13,8 @@ export const FEATURE_KEYS = {
   DEFENSIVE_CONTRIBUTIONS: 'enable_defensive_contributions',
   PERFORMANCE_POINTS: 'enable_performance_points',
   PLAYER_OF_THE_MATCH: 'enable_player_of_the_match',
-  CAPTAIN: 'enable_captain'
+  CAPTAIN: 'enable_captain',
+  GOAL_DETAILS: 'enable_goal_details'
 };
 
 export const DEFAULT_FEATURE_STATE = {
@@ -24,7 +25,8 @@ export const DEFAULT_FEATURE_STATE = {
   [FEATURE_KEYS.DEFENSIVE_CONTRIBUTIONS]: false,
   [FEATURE_KEYS.PERFORMANCE_POINTS]: false,
   [FEATURE_KEYS.PLAYER_OF_THE_MATCH]: false,
-  [FEATURE_KEYS.CAPTAIN]: false
+  [FEATURE_KEYS.CAPTAIN]: false,
+  [FEATURE_KEYS.GOAL_DETAILS]: false
 };
 
 export const DEFAULT_PERFORMANCE_WEIGHTS = {
@@ -181,6 +183,7 @@ export const getTeamFeatures = (teamInfo) => {
     [FEATURE_KEYS.DEFENSIVE_CONTRIBUTIONS]: isFeatureEnabled(teamInfo, FEATURE_KEYS.DEFENSIVE_CONTRIBUTIONS),
     [FEATURE_KEYS.PERFORMANCE_POINTS]: isFeatureEnabled(teamInfo, FEATURE_KEYS.PERFORMANCE_POINTS),
     [FEATURE_KEYS.PLAYER_OF_THE_MATCH]: isFeatureEnabled(teamInfo, FEATURE_KEYS.PLAYER_OF_THE_MATCH),
-    [FEATURE_KEYS.CAPTAIN]: isFeatureEnabled(teamInfo, FEATURE_KEYS.CAPTAIN)
+    [FEATURE_KEYS.CAPTAIN]: isFeatureEnabled(teamInfo, FEATURE_KEYS.CAPTAIN),
+    [FEATURE_KEYS.GOAL_DETAILS]: isFeatureEnabled(teamInfo, FEATURE_KEYS.GOAL_DETAILS)
   };
 };

@@ -102,6 +102,7 @@ export default function SettingsView({
   const [performancePointsInput, setPerformancePointsInput] = useState(() => isFeatureEnabled(teamInfo, FEATURE_KEYS.PERFORMANCE_POINTS));
   const [playerOfTheMatchInput, setPlayerOfTheMatchInput] = useState(() => isFeatureEnabled(teamInfo, FEATURE_KEYS.PLAYER_OF_THE_MATCH));
   const [captainInput, setCaptainInput] = useState(() => isFeatureEnabled(teamInfo, FEATURE_KEYS.CAPTAIN));
+  const [goalDetailsInput, setGoalDetailsInput] = useState(() => isFeatureEnabled(teamInfo, FEATURE_KEYS.GOAL_DETAILS));
   const [minFinisherAttemptsInput, setMinFinisherAttemptsInput] = useState(() => getMinFinisherAttempts(teamInfo));
   const [dcHistoryMatchesInput, setDcHistoryMatchesInput] = useState(() => getDCHistoryMatches(teamInfo));
   const [performanceWeightsInput, setPerformanceWeightsInput] = useState(() => getPerformanceWeights(teamInfo));
@@ -224,6 +225,7 @@ export default function SettingsView({
       setPerformancePointsInput(isFeatureEnabled(teamInfo, FEATURE_KEYS.PERFORMANCE_POINTS));
       setPlayerOfTheMatchInput(isFeatureEnabled(teamInfo, FEATURE_KEYS.PLAYER_OF_THE_MATCH));
       setCaptainInput(isFeatureEnabled(teamInfo, FEATURE_KEYS.CAPTAIN));
+      setGoalDetailsInput(isFeatureEnabled(teamInfo, FEATURE_KEYS.GOAL_DETAILS));
       setMinFinisherAttemptsInput(getMinFinisherAttempts(teamInfo));
       setDcHistoryMatchesInput(getDCHistoryMatches(teamInfo));
       setPerformanceWeightsInput(getPerformanceWeights(teamInfo));
@@ -312,6 +314,7 @@ export default function SettingsView({
         [FEATURE_KEYS.PERFORMANCE_POINTS]: performancePointsInput,
         [FEATURE_KEYS.PLAYER_OF_THE_MATCH]: playerOfTheMatchInput,
         [FEATURE_KEYS.CAPTAIN]: captainInput,
+        [FEATURE_KEYS.GOAL_DETAILS]: goalDetailsInput,
         min_finisher_attempts: Number(minFinisherAttemptsInput) || DEFAULT_MIN_FINISHER_ATTEMPTS,
         dc_history_matches: Number(dcHistoryMatchesInput) || DEFAULT_DC_HISTORY_MATCHES,
         performance_weights: performanceWeightsInput
@@ -358,6 +361,7 @@ export default function SettingsView({
       setFeatureFlag(teamInfo.id, FEATURE_KEYS.PERFORMANCE_POINTS, performancePointsInput);
       setFeatureFlag(teamInfo.id, FEATURE_KEYS.PLAYER_OF_THE_MATCH, playerOfTheMatchInput);
       setFeatureFlag(teamInfo.id, FEATURE_KEYS.CAPTAIN, captainInput);
+      setFeatureFlag(teamInfo.id, FEATURE_KEYS.GOAL_DETAILS, goalDetailsInput);
       try {
         localStorage.setItem(`team_min_finisher_${teamInfo.id}`, String(minFinisherAttemptsInput));
         localStorage.setItem(`team_dc_history_${teamInfo.id}`, String(dcHistoryMatchesInput));
@@ -383,6 +387,7 @@ export default function SettingsView({
         [FEATURE_KEYS.PERFORMANCE_POINTS]: performancePointsInput,
         [FEATURE_KEYS.PLAYER_OF_THE_MATCH]: playerOfTheMatchInput,
         [FEATURE_KEYS.CAPTAIN]: captainInput,
+        [FEATURE_KEYS.GOAL_DETAILS]: goalDetailsInput,
         settings: newSettings
       };
 
@@ -1948,6 +1953,55 @@ export default function SettingsView({
                       position: 'absolute',
                       top: '0.2rem',
                       left: attemptsInput && shotPitchMapInput ? 'calc(100% - 1.35rem)' : '0.2rem',
+                      width: '1.35rem',
+                      height: '1.35rem',
+                      background: 'white',
+                      borderRadius: '50%',
+                      transition: 'left 0.2s',
+                      boxShadow: 'var(--shadow-sm)'
+                    }}
+                  />
+                </button>
+              </div>
+
+              {/* Goal Details Switch */}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '0.75rem 1rem',
+                  background: 'var(--color-border-light)',
+                  borderRadius: 'var(--radius-lg)',
+                  marginBottom: '0.75rem'
+                }}
+              >
+                <div style={{ paddingRight: '1rem' }}>
+                  <div style={{ fontWeight: 600, fontSize: '0.875rem' }}>Goal Details</div>
+                  <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
+                    Record how team goals are scored (foot, leg, header), build-up (open play &amp; set pieces), finish style, and notes
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setGoalDetailsInput((v) => !v)}
+                  style={{
+                    width: '3rem',
+                    height: '1.75rem',
+                    borderRadius: '999px',
+                    border: 'none',
+                    cursor: 'pointer',
+                    transition: 'background 0.2s',
+                    background: goalDetailsInput ? 'var(--color-primary)' : 'var(--color-border)',
+                    position: 'relative',
+                    flexShrink: 0
+                  }}
+                >
+                  <div
+                    style={{
+                      position: 'absolute',
+                      top: '0.2rem',
+                      left: goalDetailsInput ? 'calc(100% - 1.35rem)' : '0.2rem',
                       width: '1.35rem',
                       height: '1.35rem',
                       background: 'white',

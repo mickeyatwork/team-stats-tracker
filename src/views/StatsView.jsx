@@ -2,7 +2,8 @@ import { useState, useMemo, useEffect, Fragment } from 'react';
 import { Target, Award, Shield, Trophy, Activity, Flame, ArrowUpDown, ChevronUp, ChevronDown, Zap, Heart, X, TrendingUp, Crosshair, ShieldCheck, CheckSquare, Filter } from 'lucide-react';
 import TopNav from '../components/TopNav';
 import PitchShotMap from '../components/PitchShotMap';
-import { calculateShotXG, classifyShotZone, hasShotCoordinates, summarizeShots, ZONE_LABELS } from '../utils/shotAnalytics';
+import { calculateShotXG, classifyShotZone, hasShotCoordinates, isInsideBox, summarizeShots, ZONE_LABELS } from '../utils/shotAnalytics';
+import { summarizeGoalDetails } from '../utils/goalDetails';
 import {
   FEATURE_KEYS,
   isFeatureEnabled,
@@ -34,6 +35,7 @@ export default function StatsView({
   const showShotPitchMap = showAttempts && isFeatureEnabled(teamInfo, FEATURE_KEYS.SHOT_PITCH_MAP);
   const showDC = isFeatureEnabled(teamInfo, FEATURE_KEYS.DEFENSIVE_CONTRIBUTIONS);
   const showPerformancePoints = isFeatureEnabled(teamInfo, FEATURE_KEYS.PERFORMANCE_POINTS);
+  const showGoalDetails = isFeatureEnabled(teamInfo, FEATURE_KEYS.GOAL_DETAILS);
   const perfWeights = getPerformanceWeights(teamInfo);
   const minFinisherAttempts = getMinFinisherAttempts(teamInfo);
 
@@ -164,13 +166,24 @@ export default function StatsView({
   const [expandedLeaderboard, setExpandedLeaderboard] = useState(null);
 
   // Competition, Tournament & Custom Match Selection filtering
-  // Default to 'League' when League matches exist for the active season, falling back to 'ALL'
+  // "All Competitions" combines League & Cup only; Tournaments (and Friendlies) stay separate.
+  const isMainCompetition = (m) => m.competition === 'League' || m.competition === 'Cup';
   const hasLeagueMatches = useMemo(
     () => activePoolMatches.some((m) => m.competition === 'League'),
     [activePoolMatches]
   );
+  const mainCompetitionCount = useMemo(
+    () => activePoolMatches.filter(isMainCompetition).length,
+    [activePoolMatches]
+  );
+  const getDefaultCompetition = (pool) => {
+    if (pool.some((m) => m.competition === 'League')) return 'League';
+    if (pool.some(isMainCompetition)) return 'ALL';
+    const firstComp = pool.find((m) => m.competition)?.competition;
+    return firstComp || 'ALL';
+  };
   const [selectedCompetition, setSelectedCompetition] = useState(() =>
-    matches.some((m) => m.competition === 'League') ? 'League' : 'ALL'
+    getDefaultCompetition(matches)
   );
   const [userChoseCompetition, setUserChoseCompetition] = useState(false);
   const [selectedTournament, setSelectedTournament] = useState('ALL');
@@ -180,16 +193,16 @@ export default function StatsView({
   useEffect(() => {
     setSeasonScope('CURRENT');
     setUserChoseCompetition(false);
-    setSelectedCompetition(matches.some((m) => m.competition === 'League') ? 'League' : 'ALL');
+    setSelectedCompetition(getDefaultCompetition(matches));
     setSelectedTournament('ALL');
     setSelectedMatchIds(null);
   }, [teamInfo?.id]);
 
   useEffect(() => {
     if (!userChoseCompetition) {
-      setSelectedCompetition(hasLeagueMatches ? 'League' : 'ALL');
+      setSelectedCompetition(getDefaultCompetition(activePoolMatches));
     }
-  }, [hasLeagueMatches, userChoseCompetition]);
+  }, [hasLeagueMatches, mainCompetitionCount, activePoolMatches, userChoseCompetition]);
 
   const getMatchTournamentName = (m) => {
     if (m.competition !== 'Tournament' || !m.tournament) return '';
@@ -225,7 +238,10 @@ export default function StatsView({
 
   const competitionFilteredMatches = useMemo(() => {
     return activePoolMatches.filter((m) => {
-      if (selectedCompetition !== 'ALL' && m.competition !== selectedCompetition) {
+      if (selectedCompetition === 'ALL') {
+        return isMainCompetition(m);
+      }
+      if (m.competition !== selectedCompetition) {
         return false;
       }
       if (selectedCompetition === 'Tournament' && selectedTournament !== 'ALL') {
@@ -325,6 +341,8 @@ export default function StatsView({
         goalsInAttemptGames: 0,
         dc: 0,
         cleanSheets: 0,
+        gkGoalsConceded: 0,
+        gkAppearances: 0,
         gamesContributed: 0
       };
     });
@@ -357,6 +375,8 @@ export default function StatsView({
               goalsInAttemptGames: 0,
               dc: 0,
               cleanSheets: 0,
+              gkGoalsConceded: 0,
+              gkAppearances: 0,
               gamesContributed: 0
             };
           }
@@ -378,8 +398,14 @@ export default function StatsView({
             playerAgg[pid].gamesContributed += 1;
           }
 
-          if (pStat.is_goalkeeper && m.opponent_goals === 0 && !m.hide_score) {
-            playerAgg[pid].cleanSheets += 1;
+          if (pStat.is_goalkeeper) {
+            playerAgg[pid].gkAppearances += 1;
+            if (!m.hide_score) {
+              playerAgg[pid].gkGoalsConceded += m.opponent_goals || 0;
+              if (m.opponent_goals === 0) {
+                playerAgg[pid].cleanSheets += 1;
+              }
+            }
           }
         });
       }
@@ -404,6 +430,10 @@ export default function StatsView({
       const aPerGame = p.appearances > 0 ? p.assists / p.appearances : 0;
       const gaPerGame = p.appearances > 0 ? (p.goals + p.assists) / p.appearances : 0;
       const savesPerGame = p.appearances > 0 ? p.saves / p.appearances : 0;
+      const gkShotsFaced = p.saves + (p.gkGoalsConceded || 0);
+      const savePct = (p.gkAppearances > 0 || p.saves > 0) && gkShotsFaced > 0
+        ? Math.round((p.saves / gkShotsFaced) * 100)
+        : null;
       const attemptsPerGame = p.appearances > 0 ? p.attempts / p.appearances : 0;
       const dcPerGame = p.appearances > 0 ? p.dc / p.appearances : 0;
       const consistencyRate = p.appearances > 0 ? Math.round((p.gamesContributed / p.appearances) * 100) : 0;
@@ -422,6 +452,7 @@ export default function StatsView({
         aPerGame,
         gaPerGame,
         savesPerGame,
+        savePct,
         attemptsPerGame,
         dcPerGame,
         consistencyRate,
@@ -657,6 +688,10 @@ export default function StatsView({
           valA = tableMode === 'per_game' ? a.savesPerGame : a.saves;
           valB = tableMode === 'per_game' ? b.savesPerGame : b.saves;
           break;
+        case 'savePct':
+          valA = a.savePct ?? -1;
+          valB = b.savePct ?? -1;
+          break;
         case 'attempts':
           valA = tableMode === 'per_game' ? a.attemptsPerGame : a.attempts;
           valB = tableMode === 'per_game' ? b.attemptsPerGame : b.attempts;
@@ -830,12 +865,50 @@ export default function StatsView({
     let scoredFirstWins = 0;
     let scoredFirstDraws = 0;
     let scoredFirstLosses = 0;
+    let concededFirstMatches = 0;
+    let comebackWins = 0;
+    let comebackDraws = 0;
     const openingScorers = {};
     const soloScorers = {};
     const distributorSets = {};
+    const firstHalfScorers = {};
+    const secondHalfScorers = {};
 
     let totalTeamGoalsWithEvents = 0;
     let assistedGoalsCount = 0;
+
+    // Period-tracked matches (matches where at least one goal or shot event has period '2H', 'ET1', or 'ET2')
+    const relevantAttempts = activePoolAttemptEvents.filter((e) => matchIds.has(e.match_id));
+    const attemptsByMatch = {};
+    relevantAttempts.forEach((e) => {
+      if (!attemptsByMatch[e.match_id]) attemptsByMatch[e.match_id] = [];
+      attemptsByMatch[e.match_id].push(e);
+    });
+
+    const periodTrackedMatchIds = new Set();
+    filteredMatches.forEach((m) => {
+      if (m.hide_score) return;
+      const gEvts = eventsByMatch[m.id] || [];
+      const aEvts = attemptsByMatch[m.id] || [];
+      const hasSecondHalfOrET =
+        gEvts.some((e) => e.period === '2H' || e.period === 'ET1' || e.period === 'ET2') ||
+        aEvts.some((e) => e.period === '2H' || e.period === 'ET1' || e.period === 'ET2');
+      if (hasSecondHalfOrET) {
+        periodTrackedMatchIds.add(m.id);
+      }
+    });
+
+    const htMatrix = {
+      leading: { played: 0, wins: 0, draws: 0, losses: 0 },
+      drawing: { played: 0, wins: 0, draws: 0, losses: 0 },
+      trailing: { played: 0, wins: 0, draws: 0, losses: 0 }
+    };
+    let firstHalfGF = 0;
+    let firstHalfGA = 0;
+    let secondHalfGF = 0;
+    let secondHalfGA = 0;
+    let extraTimeGF = 0;
+    let extraTimeGA = 0;
 
     Object.entries(eventsByMatch).forEach(([mId, evts]) => {
       const match = filteredMatches.find((m) => m.id === mId);
@@ -855,11 +928,49 @@ export default function StatsView({
           if (firstGoal.scorer_id && firstGoal.scorer_id !== 'UNASSIGNED') {
             openingScorers[firstGoal.scorer_id] = (openingScorers[firstGoal.scorer_id] || 0) + 1;
           }
+        } else {
+          concededFirstMatches++;
+          if (match.team_goals > match.opponent_goals) comebackWins++;
+          else if (match.team_goals === match.opponent_goals) comebackDraws++;
         }
       }
 
+      const isPeriodTracked = periodTrackedMatchIds.has(mId);
+      let m1HGF = 0;
+      let m1HGA = 0;
+
       sortedEvts.forEach((e) => {
-        if (e.scorer_id !== 'OPPONENT') {
+        const isTeam = e.scorer_id !== 'OPPONENT';
+        const period = e.period || '1H';
+
+        if (isPeriodTracked) {
+          if (period === '1H') {
+            if (isTeam) {
+              m1HGF++;
+              firstHalfGF++;
+              if (e.scorer_id && e.scorer_id !== 'UNASSIGNED') {
+                firstHalfScorers[e.scorer_id] = (firstHalfScorers[e.scorer_id] || 0) + 1;
+              }
+            } else {
+              m1HGA++;
+              firstHalfGA++;
+            }
+          } else if (period === '2H') {
+            if (isTeam) {
+              secondHalfGF++;
+              if (e.scorer_id && e.scorer_id !== 'UNASSIGNED') {
+                secondHalfScorers[e.scorer_id] = (secondHalfScorers[e.scorer_id] || 0) + 1;
+              }
+            } else {
+              secondHalfGA++;
+            }
+          } else {
+            if (isTeam) extraTimeGF++;
+            else extraTimeGA++;
+          }
+        }
+
+        if (isTeam) {
           totalTeamGoalsWithEvents++;
           if (e.assister_id) {
             assistedGoalsCount++;
@@ -875,7 +986,99 @@ export default function StatsView({
           }
         }
       });
+
+      if (isPeriodTracked) {
+        const bucket = m1HGF > m1HGA ? htMatrix.leading : m1HGF < m1HGA ? htMatrix.trailing : htMatrix.drawing;
+        bucket.played++;
+        if (match.team_goals > match.opponent_goals) bucket.wins++;
+        else if (match.team_goals === match.opponent_goals) bucket.draws++;
+        else bucket.losses++;
+      }
     });
+
+    // Also include 0-0 period-tracked matches that had 2H shots but no goal events
+    periodTrackedMatchIds.forEach((mId) => {
+      if (eventsByMatch[mId]) return;
+      const match = filteredMatches.find((m) => m.id === mId);
+      if (!match || match.hide_score) return;
+      htMatrix.drawing.played++;
+      if (match.team_goals > match.opponent_goals) htMatrix.drawing.wins++;
+      else if (match.team_goals === match.opponent_goals) htMatrix.drawing.draws++;
+      else htMatrix.drawing.losses++;
+    });
+
+    const periodTrackedMatches = periodTrackedMatchIds.size;
+    htMatrix.leading.winRate = htMatrix.leading.played > 0 ? Math.round((htMatrix.leading.wins / htMatrix.leading.played) * 100) : 0;
+    htMatrix.drawing.winRate = htMatrix.drawing.played > 0 ? Math.round((htMatrix.drawing.wins / htMatrix.drawing.played) * 100) : 0;
+    htMatrix.trailing.rescueRate = htMatrix.trailing.played > 0 ? Math.round(((htMatrix.trailing.wins + htMatrix.trailing.draws) / htMatrix.trailing.played) * 100) : 0;
+
+    // 1st Half vs 2nd Half Shot/xG Splits (scoped to period-tracked matches)
+    const matchVariantById = new Map(filteredMatches.map((m) => [String(m.id), m.match_variant || '7-a-side']));
+    const periodAttempts1H = [];
+    const periodAttempts2H = [];
+    const longRangeGoals = {};
+
+    relevantAttempts.forEach((evt) => {
+      if (periodTrackedMatchIds.has(evt.match_id)) {
+        const p = evt.period || '1H';
+        if (p === '1H') periodAttempts1H.push(evt);
+        else if (p === '2H') periodAttempts2H.push(evt);
+      }
+      if (evt.outcome === 'goal' && evt.player_id && hasShotCoordinates(evt) && !isInsideBox(evt.pitch_x, evt.pitch_y)) {
+        longRangeGoals[evt.player_id] = (longRangeGoals[evt.player_id] || 0) + 1;
+      }
+    });
+
+    const shots1H = summarizeShots(periodAttempts1H, matchVariantById);
+    const shots2H = summarizeShots(periodAttempts2H, matchVariantById);
+
+    // Chronological Streaks & Momentum
+    const chronoMatches = [...filteredMatches]
+      .filter((m) => !m.hide_score && m.team_goals !== undefined && m.opponent_goals !== undefined)
+      .sort((a, b) => {
+        const d = new Date(a.date) - new Date(b.date);
+        if (d !== 0) return d;
+        if (a.created_at && b.created_at) return new Date(a.created_at) - new Date(b.created_at);
+        return String(a.id).localeCompare(String(b.id));
+      });
+
+    let curUnbeaten = 0; let bestUnbeaten = 0;
+    let curWins = 0; let bestWins = 0;
+    let curScoring = 0; let bestScoring = 0;
+    let curCleanSheets = 0; let bestCleanSheets = 0;
+
+    chronoMatches.forEach((m) => {
+      const won = m.team_goals > m.opponent_goals;
+      const drew = m.team_goals === m.opponent_goals;
+      const scored = (m.team_goals || 0) > 0;
+      const cs = (m.opponent_goals || 0) === 0;
+
+      curUnbeaten = (won || drew) ? curUnbeaten + 1 : 0;
+      if (curUnbeaten > bestUnbeaten) bestUnbeaten = curUnbeaten;
+
+      curWins = won ? curWins + 1 : 0;
+      if (curWins > bestWins) bestWins = curWins;
+
+      curScoring = scored ? curScoring + 1 : 0;
+      if (curScoring > bestScoring) bestScoring = curScoring;
+
+      curCleanSheets = cs ? curCleanSheets + 1 : 0;
+      if (curCleanSheets > bestCleanSheets) bestCleanSheets = curCleanSheets;
+    });
+
+    const streaks = {
+      matchesCount: chronoMatches.length,
+      currentUnbeaten: curUnbeaten,
+      bestUnbeaten,
+      currentWins: curWins,
+      bestWins,
+      currentScoring: curScoring,
+      bestScoring,
+      currentCleanSheets: curCleanSheets,
+      bestCleanSheets
+    };
+
+    const leadsDropped = scoredFirstDraws + scoredFirstLosses;
 
     const scoredFirstWinRate = scoredFirstMatches > 0
       ? Math.round((scoredFirstWins / scoredFirstMatches) * 100)
@@ -961,12 +1164,50 @@ export default function StatsView({
     const topPoints = eligibleImpact.length > 0 ? eligibleImpact[0].performancePoints : 0;
     const impactLeaders = eligibleImpact.filter((p) => p.performancePoints === topPoints);
 
+    // Fast Starter (1st Half Goals) & Strong Finisher (2nd Half Goals)
+    const mapScorerLeaders = (countsObj) => {
+      const sorted = Object.entries(countsObj)
+        .map(([pid, count]) => {
+          const p = activePoolSquad.find((s) => s.id === pid);
+          return { id: pid, name: p ? p.name : 'Unknown', count };
+        })
+        .sort((a, b) => b.count - a.count);
+      const top = sorted.length > 0 ? sorted[0].count : 0;
+      return sorted.filter((p) => p.count === top);
+    };
+
+    const fastStarterLeaders = mapScorerLeaders(firstHalfScorers);
+    const strongFinisherLeaders = mapScorerLeaders(secondHalfScorers);
+    const longRangeLeaders = mapScorerLeaders(longRangeGoals);
+
+    // xG & Shot Callouts
+    const eligibleXGThreat = [...statsSummary.playerList]
+      .filter((p) => p.shotMappedCount > 0 && p.totalXG > 0)
+      .sort((a, b) => b.totalXG - a.totalXG || b.shotMappedCount - a.shotMappedCount);
+    const topXG = eligibleXGThreat.length > 0 ? eligibleXGThreat[0].totalXG : 0;
+    const xgThreatLeaders = eligibleXGThreat.filter((p) => p.totalXG === topXG);
+
+    const eligibleXGOver = [...statsSummary.playerList]
+      .filter((p) => p.shotMappedCount > 0 && p.xgDiff > 0)
+      .sort((a, b) => b.xgDiff - a.xgDiff || b.goals - a.goals);
+    const topXGDiff = eligibleXGOver.length > 0 ? eligibleXGOver[0].xgDiff : 0;
+    const xgOverPerformerLeaders = eligibleXGOver.filter((p) => p.xgDiff === topXGDiff);
+
+    const goalDetails = summarizeGoalDetails(
+      relevantEvents.filter((e) => e.scorer_id !== 'OPPONENT'),
+      activePoolSquad
+    );
+
     return {
       scoredFirstMatches,
       scoredFirstWins,
       scoredFirstDraws,
       scoredFirstLosses,
       scoredFirstWinRate,
+      leadsDropped,
+      concededFirstMatches,
+      comebackWins,
+      comebackDraws,
       totalTeamGoalsWithEvents,
       assistedGoalsCount,
       assistedPercent,
@@ -978,9 +1219,26 @@ export default function StatsView({
       distributorLeaders,
       reliableLeaders,
       finisherLeaders,
-      impactLeaders
+      impactLeaders,
+      periodTrackedMatches,
+      htMatrix,
+      firstHalfGF,
+      firstHalfGA,
+      secondHalfGF,
+      secondHalfGA,
+      extraTimeGF,
+      extraTimeGA,
+      fastStarterLeaders,
+      strongFinisherLeaders,
+      shots1H,
+      shots2H,
+      streaks,
+      xgThreatLeaders,
+      xgOverPerformerLeaders,
+      longRangeLeaders,
+      goalDetails
     };
-  }, [filteredMatches, activePoolGoalEvents, activePoolSquad, statsSummary.playerList, minFinisherAttempts]);
+  }, [filteredMatches, activePoolGoalEvents, activePoolAttemptEvents, activePoolSquad, statsSummary.playerList, minFinisherAttempts]);
 
   // ==========================================
   // Recent Form Calculation
@@ -1262,16 +1520,20 @@ export default function StatsView({
         {/* Competition & Season Scope Filter Bar */}
         {(availableCompetitions.length > 0 || (allTeams && allTeams.length > 1)) && (
           <div className="competition-filter-bar" style={{ alignItems: 'center' }}>
-            <button
-              className={`btn-comp-filter ${selectedCompetition === 'ALL' ? 'active' : ''}`}
-              onClick={() => {
-                setUserChoseCompetition(true);
-                setSelectedCompetition('ALL');
-                setSelectedTournament('ALL');
-              }}
-            >
-              All Competitions ({activePoolMatches.length})
-            </button>
+            {mainCompetitionCount > 0 && (
+              <button
+                className={`btn-comp-filter ${selectedCompetition === 'ALL' ? 'active' : ''}`}
+                title="Combined League & Cup stats (excludes Tournaments and Friendlies)"
+                onClick={() => {
+                  setUserChoseCompetition(true);
+                  setSelectedCompetition('ALL');
+                  setSelectedTournament('ALL');
+                  setSelectedMatchIds(null);
+                }}
+              >
+                All Competitions ({mainCompetitionCount})
+              </button>
+            )}
             {availableCompetitions.map((comp) => {
               const count = activePoolMatches.filter((m) => m.competition === comp).length;
               return (
@@ -1282,6 +1544,7 @@ export default function StatsView({
                     setUserChoseCompetition(true);
                     setSelectedCompetition(comp);
                     setSelectedTournament('ALL');
+                    setSelectedMatchIds(null);
                   }}
                 >
                   {comp === 'Tournament' ? 'Tournaments' : comp} ({count})
@@ -2012,7 +2275,29 @@ export default function StatsView({
                   </div>
                   {goalDynamics.scoredFirstMatches > 0 && (
                     <div className="dynamics-stat-footnote">
-                      {goalDynamics.scoredFirstWins}W - {goalDynamics.scoredFirstDraws}D - {goalDynamics.scoredFirstLosses}L ({goalDynamics.scoredFirstMatches} {goalDynamics.scoredFirstMatches === 1 ? 'game' : 'games'})
+                      {goalDynamics.scoredFirstWins}W - {goalDynamics.scoredFirstDraws}D - {goalDynamics.scoredFirstLosses}L ({goalDynamics.leadsDropped} {goalDynamics.leadsDropped === 1 ? 'lead' : 'leads'} dropped)
+                    </div>
+                  )}
+                </div>
+
+                {/* Comeback Record */}
+                <div className="dynamics-stat-box" title="Matches won or drawn after conceding the opening goal">
+                  <div className="dynamics-stat-label">Comeback Record</div>
+                  <div className="dynamics-stat-value">
+                    {goalDynamics.concededFirstMatches > 0 ? (
+                      <>
+                        <span style={{ color: '#0891b2', fontWeight: 800 }}>
+                          {goalDynamics.comebackWins} {goalDynamics.comebackWins === 1 ? 'Win' : 'Wins'}
+                        </span>
+                        <span className="dynamics-stat-sub">after conceding first</span>
+                      </>
+                    ) : (
+                      <span className="dynamics-stat-empty">No comeback data yet</span>
+                    )}
+                  </div>
+                  {goalDynamics.concededFirstMatches > 0 && (
+                    <div className="dynamics-stat-footnote">
+                      {goalDynamics.comebackWins}W - {goalDynamics.comebackDraws}D rescued from {goalDynamics.concededFirstMatches} {goalDynamics.concededFirstMatches === 1 ? 'game' : 'games'}
                     </div>
                   )}
                 </div>
@@ -2069,72 +2354,180 @@ export default function StatsView({
                 </div>
 
                 {/* Ever-Reliable (Efficiency Leader) */}
-                {showEfficiencyRating && (
+                {showEfficiencyRating && goalDynamics.reliableLeaders.length > 0 && (
                   <div className="dynamics-stat-box" title="Player with the highest percentage of matches where they contributed at least 1 goal or assist">
                     <div className="dynamics-stat-label">&quot;Ever-Reliable&quot; (Efficiency)</div>
-                    {goalDynamics.reliableLeaders.length > 0 ? (
-                      <>
-                        <div className="dynamics-stat-value" style={{ color: 'var(--color-stat-involvements)' }}>
-                          {goalDynamics.reliableLeaders.map((p) => p.name).join(', ')}
-                        </div>
-                        <div className="dynamics-stat-footnote">
-                          Involved in {goalDynamics.reliableLeaders[0].consistencyRate}% of games
-                          {goalDynamics.reliableLeaders.every((p) => p.appearances === goalDynamics.reliableLeaders[0].appearances && p.gamesContributed === goalDynamics.reliableLeaders[0].gamesContributed)
-                            ? ` (${goalDynamics.reliableLeaders[0].gamesContributed}/${goalDynamics.reliableLeaders[0].appearances} matches)`
-                            : ` (${goalDynamics.reliableLeaders.map((p) => `${p.name}: ${p.gamesContributed}/${p.appearances}`).join(', ')})`
-                          }
-                        </div>
-                      </>
-                    ) : (
-                      <div className="dynamics-stat-empty">No contributions yet</div>
-                    )}
+                    <div className="dynamics-stat-value" style={{ color: 'var(--color-stat-involvements)' }}>
+                      {goalDynamics.reliableLeaders.map((p) => p.name).join(', ')}
+                    </div>
+                    <div className="dynamics-stat-footnote">
+                      Involved in {goalDynamics.reliableLeaders[0].consistencyRate}% of games
+                      {goalDynamics.reliableLeaders.every((p) => p.appearances === goalDynamics.reliableLeaders[0].appearances && p.gamesContributed === goalDynamics.reliableLeaders[0].gamesContributed)
+                        ? ` (${goalDynamics.reliableLeaders[0].gamesContributed}/${goalDynamics.reliableLeaders[0].appearances} matches)`
+                        : ` (${goalDynamics.reliableLeaders.map((p) => `${p.name}: ${p.gamesContributed}/${p.appearances}`).join(', ')})`
+                      }
+                    </div>
                   </div>
                 )}
 
                 {/* Clinical Finisher */}
-                {showAttempts && (
+                {showAttempts && goalDynamics.finisherLeaders?.length > 0 && (
                   <div className="dynamics-stat-box" title={`Player with the highest shot conversion percentage in matches where attempts were recorded (min. ${minFinisherAttempts} attempts)`}>
                     <div className="dynamics-stat-label">"Clinical Finisher" (Shot Conv.)</div>
-                    {goalDynamics.finisherLeaders?.length > 0 ? (
-                      <>
-                        <div className="dynamics-stat-value" style={{ color: '#ea580c' }}>
-                          {goalDynamics.finisherLeaders.map((p) => p.name).join(', ')}
-                        </div>
-                        <div className="dynamics-stat-footnote">
-                          {goalDynamics.finisherLeaders[0].conversionRate}% conversion
-                          {goalDynamics.finisherLeaders.every((p) => p.goalsInAttemptGames === goalDynamics.finisherLeaders[0].goalsInAttemptGames && p.attempts === goalDynamics.finisherLeaders[0].attempts)
-                            ? ` (${goalDynamics.finisherLeaders[0].goalsInAttemptGames} ${goalDynamics.finisherLeaders[0].goalsInAttemptGames === 1 ? 'goal' : 'goals'} from ${goalDynamics.finisherLeaders[0].attempts} attempts)`
-                            : ` (${goalDynamics.finisherLeaders.map((p) => `${p.name}: ${p.goalsInAttemptGames}/${p.attempts}`).join(', ')})`
-                          }
-                        </div>
-                      </>
-                    ) : (
-                      <div className="dynamics-stat-empty">No attempts recorded yet</div>
-                    )}
+                    <div className="dynamics-stat-value" style={{ color: '#ea580c' }}>
+                      {goalDynamics.finisherLeaders.map((p) => p.name).join(', ')}
+                    </div>
+                    <div className="dynamics-stat-footnote">
+                      {goalDynamics.finisherLeaders[0].conversionRate}% conversion
+                      {goalDynamics.finisherLeaders.every((p) => p.goalsInAttemptGames === goalDynamics.finisherLeaders[0].goalsInAttemptGames && p.attempts === goalDynamics.finisherLeaders[0].attempts)
+                        ? ` (${goalDynamics.finisherLeaders[0].goalsInAttemptGames} ${goalDynamics.finisherLeaders[0].goalsInAttemptGames === 1 ? 'goal' : 'goals'} from ${goalDynamics.finisherLeaders[0].attempts} attempts)`
+                        : ` (${goalDynamics.finisherLeaders.map((p) => `${p.name}: ${p.goalsInAttemptGames}/${p.attempts}`).join(', ')})`
+                      }
+                    </div>
                   </div>
                 )}
 
                 {/* Most Influential / Impact Leader */}
-                {showPerformancePoints && (
+                {showPerformancePoints && goalDynamics.impactLeaders?.length > 0 && (
                   <div className="dynamics-stat-box" title="Player with the highest overall performance score based on weighted match events (goals, assists, clean sheets, saves, DC)">
                     <div className="dynamics-stat-label">&quot;Most Influential&quot; (Impact Rating)</div>
-                    {goalDynamics.impactLeaders?.length > 0 ? (
-                      <>
-                        <div className="dynamics-stat-value" style={{ color: '#10b981' }}>
-                          {goalDynamics.impactLeaders.map((p) => p.name).join(', ')}
+                    <div className="dynamics-stat-value" style={{ color: '#10b981' }}>
+                      {goalDynamics.impactLeaders.map((p) => p.name).join(', ')}
+                    </div>
+                    <div className="dynamics-stat-footnote">
+                      {goalDynamics.impactLeaders[0].performancePoints} total pts
+                      {goalDynamics.impactLeaders.every((p) => p.performancePoints === goalDynamics.impactLeaders[0].performancePoints)
+                        ? ` (${goalDynamics.impactLeaders[0].goals}G, ${goalDynamics.impactLeaders[0].assists}A, ${goalDynamics.impactLeaders[0].dc}DC, ${goalDynamics.impactLeaders[0].saves}S)`
+                        : ` (${goalDynamics.impactLeaders.map((p) => `${p.name}: ${p.performancePoints} pts`).join(', ')})`
+                      }
+                    </div>
+                  </div>
+                )}
+
+                {/* Fast Starter (1st Half Goals) */}
+                {goalDynamics.periodTrackedMatches > 0 && goalDynamics.fastStarterLeaders.length > 0 && (
+                  <div className="dynamics-stat-box" title="Player with the most 1st Half goals in half-tracked matches">
+                    <div className="dynamics-stat-label">&quot;Fast Starter&quot; (1st Half)</div>
+                    <div className="dynamics-stat-value" style={{ color: 'var(--color-primary-dark)' }}>
+                      {goalDynamics.fastStarterLeaders.map((p) => p.name).join(', ')}
+                    </div>
+                    <div className="dynamics-stat-footnote">
+                      {goalDynamics.fastStarterLeaders[0].count} 1st-half {goalDynamics.fastStarterLeaders[0].count === 1 ? 'goal' : 'goals'}{goalDynamics.fastStarterLeaders.length > 1 ? ' each' : ''}
+                    </div>
+                  </div>
+                )}
+
+                {/* Strong Finisher (2nd Half Goals) */}
+                {goalDynamics.periodTrackedMatches > 0 && goalDynamics.strongFinisherLeaders.length > 0 && (
+                  <div className="dynamics-stat-box" title="Player with the most 2nd Half goals in half-tracked matches">
+                    <div className="dynamics-stat-label">&quot;Strong Finisher&quot; (2nd Half)</div>
+                    <div className="dynamics-stat-value" style={{ color: '#10b981' }}>
+                      {goalDynamics.strongFinisherLeaders.map((p) => p.name).join(', ')}
+                    </div>
+                    <div className="dynamics-stat-footnote">
+                      {goalDynamics.strongFinisherLeaders[0].count} 2nd-half {goalDynamics.strongFinisherLeaders[0].count === 1 ? 'goal' : 'goals'}{goalDynamics.strongFinisherLeaders.length > 1 ? ' each' : ''}
+                    </div>
+                  </div>
+                )}
+
+                {/* xG & Shot Callouts */}
+                {showShotPitchMap && (
+                  <>
+                    {goalDynamics.xgThreatLeaders.length > 0 && (
+                      <div className="dynamics-stat-box" title="Player generating the highest total Expected Goals (xG) from mapped shots">
+                        <div className="dynamics-stat-label">&quot;Highest Threat&quot; (xG)</div>
+                        <div className="dynamics-stat-value" style={{ color: '#2563eb' }}>
+                          {goalDynamics.xgThreatLeaders.map((p) => p.name).join(', ')}
                         </div>
                         <div className="dynamics-stat-footnote">
-                          {goalDynamics.impactLeaders[0].performancePoints} total pts
-                          {goalDynamics.impactLeaders.every((p) => p.performancePoints === goalDynamics.impactLeaders[0].performancePoints)
-                            ? ` (${goalDynamics.impactLeaders[0].goals}G, ${goalDynamics.impactLeaders[0].assists}A, ${goalDynamics.impactLeaders[0].dc}DC, ${goalDynamics.impactLeaders[0].saves}S)`
-                            : ` (${goalDynamics.impactLeaders.map((p) => `${p.name}: ${p.performancePoints} pts`).join(', ')})`
+                          {goalDynamics.xgThreatLeaders[0].totalXG.toFixed(2)} xG ({goalDynamics.xgThreatLeaders[0].shotMappedCount} mapped {goalDynamics.xgThreatLeaders[0].shotMappedCount === 1 ? 'shot' : 'shots'})
+                        </div>
+                      </div>
+                    )}
+
+                    {goalDynamics.xgOverPerformerLeaders.length > 0 && (
+                      <div className="dynamics-stat-box" title="Player outperforming their Expected Goals (G − xG) by the widest positive margin">
+                        <div className="dynamics-stat-label">&quot;Clinical Over-Performer&quot;</div>
+                        <div className="dynamics-stat-value" style={{ color: 'var(--color-success-dark)' }}>
+                          {goalDynamics.xgOverPerformerLeaders.map((p) => p.name).join(', ')}
+                        </div>
+                        <div className="dynamics-stat-footnote">
+                          +{goalDynamics.xgOverPerformerLeaders[0].xgDiff.toFixed(2)} G−xG ({goalDynamics.xgOverPerformerLeaders[0].totalXG.toFixed(2)} xG)
+                        </div>
+                      </div>
+                    )}
+
+                    {goalDynamics.longRangeLeaders.length > 0 && (
+                      <div className="dynamics-stat-box" title="Player with the most mapped goals scored from outside the penalty box">
+                        <div className="dynamics-stat-label">&quot;Long-Range Specialist&quot;</div>
+                        <div className="dynamics-stat-value" style={{ color: '#7c3aed' }}>
+                          {goalDynamics.longRangeLeaders.map((p) => p.name).join(', ')}
+                        </div>
+                        <div className="dynamics-stat-footnote">
+                          {goalDynamics.longRangeLeaders[0].count} outside-box {goalDynamics.longRangeLeaders[0].count === 1 ? 'goal' : 'goals'}{goalDynamics.longRangeLeaders.length > 1 ? ' each' : ''}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {/* Goal Details Callouts (only rendered when stats exist) */}
+                {(showGoalDetails || goalDynamics.goalDetails?.totalTagged > 0) && (
+                  <>
+                    {goalDynamics.goalDetails?.aerialLeaders?.length > 0 && (
+                      <div className="dynamics-stat-box" title="Player with the most headed goals">
+                        <div className="dynamics-stat-label">The &quot;Aerial Threat&quot;</div>
+                        <div className="dynamics-stat-value" style={{ color: '#ea580c' }}>
+                          {goalDynamics.goalDetails.aerialLeaders.map((p) => p.name).join(', ')}
+                        </div>
+                        <div className="dynamics-stat-footnote">
+                          {goalDynamics.goalDetails.aerialLeaders[0].count} {goalDynamics.goalDetails.aerialLeaders[0].count === 1 ? 'header' : 'headers'}
+                          {goalDynamics.goalDetails.aerialLeaders.length > 1 ? ' each' : ''}
+                        </div>
+                      </div>
+                    )}
+
+                    {goalDynamics.goalDetails?.setPieceLeaders?.length > 0 && (
+                      <div className="dynamics-stat-box" title="Player with the most goals from corners, free-kicks, penalties, or throw-ins">
+                        <div className="dynamics-stat-label">&quot;Set-Piece Specialist&quot;</div>
+                        <div className="dynamics-stat-value" style={{ color: '#7c3aed' }}>
+                          {goalDynamics.goalDetails.setPieceLeaders.map((p) => p.name).join(', ')}
+                        </div>
+                        <div className="dynamics-stat-footnote">
+                          {goalDynamics.goalDetails.setPieceLeaders[0].count} set-piece {goalDynamics.goalDetails.setPieceLeaders[0].count === 1 ? 'goal' : 'goals'}
+                          {goalDynamics.goalDetails.setPieceLeaders.length > 1 ? ' each' : ''}
+                        </div>
+                      </div>
+                    )}
+
+                    {goalDynamics.goalDetails?.twoFootedLeaders?.length > 0 && (
+                      <div className="dynamics-stat-box" title="Player with the most balanced goals scored with both Left Foot and Right Foot">
+                        <div className="dynamics-stat-label">&quot;Two-Footed&quot;</div>
+                        <div className="dynamics-stat-value" style={{ color: '#2563eb' }}>
+                          {goalDynamics.goalDetails.twoFootedLeaders.map((p) => p.name).join(', ')}
+                        </div>
+                        <div className="dynamics-stat-footnote">
+                          {goalDynamics.goalDetails.twoFootedLeaders.length === 1
+                            ? `${goalDynamics.goalDetails.twoFootedLeaders[0].left} Left · ${goalDynamics.goalDetails.twoFootedLeaders[0].right} Right`
+                            : `${goalDynamics.goalDetails.twoFootedLeaders[0].left}L / ${goalDynamics.goalDetails.twoFootedLeaders[0].right}R each`
                           }
                         </div>
-                      </>
-                    ) : (
-                      <div className="dynamics-stat-empty">No performance points recorded</div>
+                      </div>
                     )}
-                  </div>
+
+                    {goalDynamics.goalDetails?.highlightReelLeaders?.length > 0 && (
+                      <div className="dynamics-stat-box" title="Player with the most highlight finishes (volleys, overhead/bicycle kicks, chips, curlers, screamers, backheels)">
+                        <div className="dynamics-stat-label">&quot;Highlight Reel&quot;</div>
+                        <div className="dynamics-stat-value" style={{ color: '#db2777' }}>
+                          {goalDynamics.goalDetails.highlightReelLeaders.map((p) => p.name).join(', ')}
+                        </div>
+                        <div className="dynamics-stat-footnote">
+                          {goalDynamics.goalDetails.highlightReelLeaders[0].count} highlight {goalDynamics.goalDetails.highlightReelLeaders[0].count === 1 ? 'finish' : 'finishes'}
+                          {goalDynamics.goalDetails.highlightReelLeaders.length > 1 ? ' each' : ''}
+                        </div>
+                      </div>
+                    )}
+                  </>
                 )}
 
                 {/* Teamplay / Assisted Goals Ratio */}
@@ -2164,6 +2557,322 @@ export default function StatsView({
                 </div>
               </div>
             </div>
+
+            {/* Goal Breakdown (Scored With, Open Play vs Set Pieces, Build-Up, Finish Styles) */}
+            {goalDynamics.goalDetails?.totalTagged > 0 && (
+              <div className="dynamics-section mb-4">
+                <div className="flex-between mb-2" style={{ flexWrap: 'wrap', gap: '0.35rem' }}>
+                  <h3 className="section-label" style={{ marginBottom: 0 }}>
+                    Goal Breakdown
+                  </h3>
+                  <span style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)' }}>
+                    {goalDynamics.goalDetails.totalTagged} tagged {goalDynamics.goalDetails.totalTagged === 1 ? 'goal' : 'goals'}
+                  </span>
+                </div>
+
+                <div className="goal-breakdown-grid">
+                  {/* Scored With Card */}
+                  {goalDynamics.goalDetails.finishCounts.length > 0 && (
+                    <div className="dynamics-stat-box">
+                      <div className="flex-between mb-2">
+                        <span className="dynamics-stat-label">Scored With</span>
+                        <span style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', fontWeight: 600 }}>
+                          {goalDynamics.goalDetails.taggedFinishCount} tagged
+                        </span>
+                      </div>
+                      <div className="goal-breakdown-list">
+                        {goalDynamics.goalDetails.finishCounts.map((item) => (
+                          <div key={item.key} className="goal-breakdown-bar-row">
+                            <div className="goal-breakdown-bar-head">
+                              <span className="goal-breakdown-bar-label">{item.label}</span>
+                              <span className="goal-breakdown-bar-val">
+                                {item.count} <span className="goal-breakdown-pct">({item.percent}%)</span>
+                              </span>
+                            </div>
+                            <div className="goal-breakdown-bar-track">
+                              <div
+                                className="goal-breakdown-bar-fill"
+                                style={{ width: `${item.percent}%`, background: item.color }}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Build-Up & Open Play vs Set Pieces Card */}
+                  {goalDynamics.goalDetails.taggedSourceCount > 0 && (
+                    <div className="dynamics-stat-box">
+                      <div className="flex-between mb-2">
+                        <span className="dynamics-stat-label">Build-Up &amp; Origin</span>
+                        <span style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', fontWeight: 600 }}>
+                          {goalDynamics.goalDetails.taggedSourceCount} tagged
+                        </span>
+                      </div>
+                      {/* Open Play vs Set Pieces split bar */}
+                      <div className="goal-origin-split">
+                        <div className="flex-between mb-1" style={{ fontSize: '0.72rem', fontWeight: 700 }}>
+                          <span style={{ color: '#10b981' }}>
+                            Open Play {goalDynamics.goalDetails.openPlayPercent}% ({goalDynamics.goalDetails.openPlayCount})
+                          </span>
+                          <span style={{ color: '#7c3aed' }}>
+                            Set Pieces {goalDynamics.goalDetails.setPiecePercent}% ({goalDynamics.goalDetails.setPieceCount})
+                          </span>
+                        </div>
+                        <div className="goal-origin-track">
+                          <div
+                            className="goal-origin-fill-open"
+                            style={{ width: `${goalDynamics.goalDetails.openPlayPercent}%` }}
+                          />
+                          <div
+                            className="goal-origin-fill-set"
+                            style={{ width: `${goalDynamics.goalDetails.setPiecePercent}%` }}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="goal-breakdown-list" style={{ marginTop: '0.75rem' }}>
+                        {goalDynamics.goalDetails.sourceCounts.map((item) => (
+                          <div key={item.key} className="goal-breakdown-bar-row">
+                            <div className="goal-breakdown-bar-head">
+                              <span className="goal-breakdown-bar-label">
+                                {item.label}
+                                <span className={`goal-breakdown-cat ${item.category === 'set_piece' ? 'set-piece' : 'open-play'}`}>
+                                  {item.category === 'set_piece' ? 'Set Piece' : 'Open Play'}
+                                </span>
+                              </span>
+                              <span className="goal-breakdown-bar-val">
+                                {item.count} <span className="goal-breakdown-pct">({item.percent}%)</span>
+                              </span>
+                            </div>
+                            <div className="goal-breakdown-bar-track">
+                              <div
+                                className="goal-breakdown-bar-fill"
+                                style={{ width: `${item.percent}%`, background: item.color }}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Finish Styles / Highlights Card */}
+                  {goalDynamics.goalDetails.styleCounts.length > 0 && (
+                    <div className="dynamics-stat-box dynamics-full-width">
+                      <div className="flex-between mb-2">
+                        <span className="dynamics-stat-label">Finish Styles &amp; Highlights</span>
+                        <span style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', fontWeight: 600 }}>
+                          {goalDynamics.goalDetails.taggedStyleCount} tagged
+                        </span>
+                      </div>
+                      <div className="goal-style-chips">
+                        {goalDynamics.goalDetails.styleCounts.map((item) => (
+                          <span
+                            key={item.key}
+                            className="goal-style-stat-chip"
+                            style={{ borderColor: `${item.color}44`, background: `${item.color}12`, color: item.color }}
+                          >
+                            {item.isHighlight ? '★ ' : ''}{item.label}
+                            <strong>{item.count}</strong>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Half-Time & Period Splits */}
+            {goalDynamics.periodTrackedMatches > 0 && (
+              <div className="dynamics-section mb-4">
+                <div className="flex-between mb-2">
+                  <h3 className="section-label" style={{ marginBottom: 0 }}>
+                    Half-Time &amp; Half Splits
+                  </h3>
+                  <span style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)' }}>
+                    Based on {goalDynamics.periodTrackedMatches} half-tracked {goalDynamics.periodTrackedMatches === 1 ? 'match' : 'matches'}
+                  </span>
+                </div>
+
+                {/* HT -> FT Outcome Matrix */}
+                <div className="ht-matrix-grid">
+                  <div className="ht-matrix-card" title="Full-time results in matches where the team led at half-time">
+                    <div className="dynamics-stat-label">Leading at HT</div>
+                    <div className="dynamics-stat-value">
+                      {goalDynamics.htMatrix.leading.played > 0 ? (
+                        <>
+                          <span style={{ color: 'var(--color-success-dark)', fontWeight: 800 }}>
+                            {goalDynamics.htMatrix.leading.winRate}%
+                          </span>
+                          <span className="dynamics-stat-sub">Win Rate</span>
+                        </>
+                      ) : (
+                        <span className="dynamics-stat-empty">No matches</span>
+                      )}
+                    </div>
+                    {goalDynamics.htMatrix.leading.played > 0 && (
+                      <div className="dynamics-stat-footnote">
+                        {goalDynamics.htMatrix.leading.wins}W – {goalDynamics.htMatrix.leading.draws}D – {goalDynamics.htMatrix.leading.losses}L ({goalDynamics.htMatrix.leading.played} {goalDynamics.htMatrix.leading.played === 1 ? 'game' : 'games'})
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="ht-matrix-card" title="Full-time results in matches that were level at half-time">
+                    <div className="dynamics-stat-label">Drawing at HT</div>
+                    <div className="dynamics-stat-value">
+                      {goalDynamics.htMatrix.drawing.played > 0 ? (
+                        <>
+                          <span style={{ color: '#d97706', fontWeight: 800 }}>
+                            {goalDynamics.htMatrix.drawing.winRate}%
+                          </span>
+                          <span className="dynamics-stat-sub">Win Rate</span>
+                        </>
+                      ) : (
+                        <span className="dynamics-stat-empty">No matches</span>
+                      )}
+                    </div>
+                    {goalDynamics.htMatrix.drawing.played > 0 && (
+                      <div className="dynamics-stat-footnote">
+                        {goalDynamics.htMatrix.drawing.wins}W – {goalDynamics.htMatrix.drawing.draws}D – {goalDynamics.htMatrix.drawing.losses}L ({goalDynamics.htMatrix.drawing.played} {goalDynamics.htMatrix.drawing.played === 1 ? 'game' : 'games'})
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="ht-matrix-card" title="Full-time results in matches where the team trailed at half-time">
+                    <div className="dynamics-stat-label">Trailing at HT</div>
+                    <div className="dynamics-stat-value">
+                      {goalDynamics.htMatrix.trailing.played > 0 ? (
+                        <>
+                          <span style={{ color: '#0891b2', fontWeight: 800 }}>
+                            {goalDynamics.htMatrix.trailing.rescueRate}%
+                          </span>
+                          <span className="dynamics-stat-sub">Pts Rescued</span>
+                        </>
+                      ) : (
+                        <span className="dynamics-stat-empty">No matches</span>
+                      )}
+                    </div>
+                    {goalDynamics.htMatrix.trailing.played > 0 && (
+                      <div className="dynamics-stat-footnote">
+                        {goalDynamics.htMatrix.trailing.wins}W – {goalDynamics.htMatrix.trailing.draws}D – {goalDynamics.htMatrix.trailing.losses}L ({goalDynamics.htMatrix.trailing.played} {goalDynamics.htMatrix.trailing.played === 1 ? 'game' : 'games'})
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* 1st Half vs 2nd Half Splits */}
+                <div className="ht-split-grid">
+                  <div className="ht-matrix-card">
+                    <div className="flex-between mb-1">
+                      <span className="dynamics-stat-label">1st Half</span>
+                      <span style={{
+                        fontSize: '0.78rem',
+                        fontWeight: 700,
+                        color: (goalDynamics.firstHalfGF - goalDynamics.firstHalfGA) > 0
+                          ? 'var(--color-success-dark)'
+                          : (goalDynamics.firstHalfGF - goalDynamics.firstHalfGA) < 0
+                            ? 'var(--color-danger)'
+                            : 'var(--color-text-muted)'
+                      }}>
+                        GD {(goalDynamics.firstHalfGF - goalDynamics.firstHalfGA) >= 0 ? `+${goalDynamics.firstHalfGF - goalDynamics.firstHalfGA}` : (goalDynamics.firstHalfGF - goalDynamics.firstHalfGA)}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: '1.05rem', fontWeight: 800, color: 'var(--color-text-main)' }}>
+                      {goalDynamics.firstHalfGF} GF <span style={{ color: 'var(--color-text-muted)', fontWeight: 500 }}>·</span> {goalDynamics.firstHalfGA} GA
+                    </div>
+                    {showShotPitchMap && goalDynamics.shots1H.total > 0 && (
+                      <div className="dynamics-stat-footnote">
+                        {goalDynamics.shots1H.total} {goalDynamics.shots1H.total === 1 ? 'shot' : 'shots'} · {goalDynamics.shots1H.accuracyPct}% on target
+                        {goalDynamics.shots1H.mappedCount > 0 ? ` · ${goalDynamics.shots1H.totalXG.toFixed(2)} xG` : ''}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="ht-matrix-card">
+                    <div className="flex-between mb-1">
+                      <span className="dynamics-stat-label">2nd Half</span>
+                      <span style={{
+                        fontSize: '0.78rem',
+                        fontWeight: 700,
+                        color: (goalDynamics.secondHalfGF - goalDynamics.secondHalfGA) > 0
+                          ? 'var(--color-success-dark)'
+                          : (goalDynamics.secondHalfGF - goalDynamics.secondHalfGA) < 0
+                            ? 'var(--color-danger)'
+                            : 'var(--color-text-muted)'
+                      }}>
+                        GD {(goalDynamics.secondHalfGF - goalDynamics.secondHalfGA) >= 0 ? `+${goalDynamics.secondHalfGF - goalDynamics.secondHalfGA}` : (goalDynamics.secondHalfGF - goalDynamics.secondHalfGA)}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: '1.05rem', fontWeight: 800, color: 'var(--color-text-main)' }}>
+                      {goalDynamics.secondHalfGF} GF <span style={{ color: 'var(--color-text-muted)', fontWeight: 500 }}>·</span> {goalDynamics.secondHalfGA} GA
+                    </div>
+                    {showShotPitchMap && goalDynamics.shots2H.total > 0 && (
+                      <div className="dynamics-stat-footnote">
+                        {goalDynamics.shots2H.total} {goalDynamics.shots2H.total === 1 ? 'shot' : 'shots'} · {goalDynamics.shots2H.accuracyPct}% on target
+                        {goalDynamics.shots2H.mappedCount > 0 ? ` · ${goalDynamics.shots2H.totalXG.toFixed(2)} xG` : ''}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Streaks & Momentum */}
+            {goalDynamics.streaks.matchesCount > 0 && (
+              <div className="dynamics-section mb-4">
+                <h3 className="section-label mb-2">
+                  Streaks &amp; Momentum
+                </h3>
+                <div className="streak-grid">
+                  <div className="streak-box" title="Consecutive matches without a loss (wins or draws)">
+                    <div className="dynamics-stat-label">Unbeaten Run</div>
+                    <div className="dynamics-stat-value" style={{ color: 'var(--color-success-dark)' }}>
+                      {goalDynamics.streaks.currentUnbeaten}
+                      <span className="dynamics-stat-sub">current</span>
+                    </div>
+                    <div className="dynamics-stat-footnote">
+                      Best: {goalDynamics.streaks.bestUnbeaten} {goalDynamics.streaks.bestUnbeaten === 1 ? 'game' : 'games'}
+                    </div>
+                  </div>
+
+                  <div className="streak-box" title="Consecutive match victories">
+                    <div className="dynamics-stat-label">Winning Streak</div>
+                    <div className="dynamics-stat-value" style={{ color: 'var(--color-primary-dark)' }}>
+                      {goalDynamics.streaks.currentWins}
+                      <span className="dynamics-stat-sub">current</span>
+                    </div>
+                    <div className="dynamics-stat-footnote">
+                      Best: {goalDynamics.streaks.bestWins} {goalDynamics.streaks.bestWins === 1 ? 'game' : 'games'}
+                    </div>
+                  </div>
+
+                  <div className="streak-box" title="Consecutive matches scoring at least 1 goal">
+                    <div className="dynamics-stat-label">Scoring Streak</div>
+                    <div className="dynamics-stat-value" style={{ color: '#ea580c' }}>
+                      {goalDynamics.streaks.currentScoring}
+                      <span className="dynamics-stat-sub">current</span>
+                    </div>
+                    <div className="dynamics-stat-footnote">
+                      Best: {goalDynamics.streaks.bestScoring} {goalDynamics.streaks.bestScoring === 1 ? 'game' : 'games'}
+                    </div>
+                  </div>
+
+                  <div className="streak-box" title="Consecutive matches without conceding a goal">
+                    <div className="dynamics-stat-label">Clean Sheet Run</div>
+                    <div className="dynamics-stat-value" style={{ color: '#0891b2' }}>
+                      {goalDynamics.streaks.currentCleanSheets}
+                      <span className="dynamics-stat-sub">current</span>
+                    </div>
+                    <div className="dynamics-stat-footnote">
+                      Best: {goalDynamics.streaks.bestCleanSheets} {goalDynamics.streaks.bestCleanSheets === 1 ? 'game' : 'games'}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Scoring Milestones */}
             <div className="milestones-section">
@@ -2339,9 +3048,9 @@ export default function StatsView({
                     setShotLogLimit(20);
                     setSelectedShot(null);
                   }}
-                  aria-label="Filter shots by period"
+                  aria-label="Filter shots by half"
                 >
-                  <option value="ALL">All Periods</option>
+                  <option value="ALL">All Halves</option>
                   <option value="1H">1st Half</option>
                   <option value="2H">2nd Half</option>
                   <option value="ET">Extra Time</option>
@@ -2743,6 +3452,11 @@ export default function StatsView({
                       {tableMode === 'per_game' ? 'Saves/G' : 'Saves'} {renderSortIndicator('saves')}
                     </div>
                   </th>
+                  <th onClick={() => handleSort('savePct')} style={{ cursor: 'pointer', textAlign: 'center' }} title="Goalkeeper Save %: Saves / (Saves + Goals Conceded as GK)">
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', whiteSpace: 'nowrap' }}>
+                      Sv% {renderSortIndicator('savePct')}
+                    </div>
+                  </th>
                   {showDC && (
                     <th onClick={() => handleSort('dc')} style={{ cursor: 'pointer', textAlign: 'center' }} title={tableMode === 'per_game' ? 'Defensive contributions (tackles, interceptions, clearances) per match played' : 'Total defensive contributions (tackles, interceptions, clearances)'}>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -2847,6 +3561,9 @@ export default function StatsView({
                       <td style={{ textAlign: 'center', fontWeight: hasSaves ? 700 : 400, color: hasSaves ? 'var(--color-stat-saves)' : 'inherit' }}>
                         {savesDisplay}
                       </td>
+                      <td style={{ textAlign: 'center', fontWeight: p.savePct !== null ? 700 : 400, color: p.savePct >= 70 ? 'var(--color-stat-saves)' : 'inherit' }}>
+                        {p.savePct !== null ? `${p.savePct}%` : '-'}
+                      </td>
                       {showDC && (
                         <td style={{ textAlign: 'center', fontWeight: hasDC ? 700 : 400, color: hasDC ? '#0891b2' : 'inherit' }}>
                           {dcDisplay}
@@ -2895,7 +3612,7 @@ export default function StatsView({
                 })}
                 {displayedSquadPlayers.length === 0 && (
                   <tr>
-                    <td colSpan={(teamInfo.hide_positions ? 7 : 8) + (showEfficiencyRating ? 1 : 0) + (showAttempts ? 2 : 0) + (showShotPitchMap ? 4 : 0) + (showDC ? 1 : 0) + (showPerformancePoints ? 1 : 0)} style={{ textAlign: 'center', padding: '1.5rem', color: 'var(--color-text-muted)' }}>
+                    <td colSpan={(teamInfo.hide_positions ? 8 : 9) + (showEfficiencyRating ? 1 : 0) + (showAttempts ? 2 : 0) + (showShotPitchMap ? 4 : 0) + (showDC ? 1 : 0) + (showPerformancePoints ? 1 : 0)} style={{ textAlign: 'center', padding: '1.5rem', color: 'var(--color-text-muted)' }}>
                       {zeroAppsCount > 0
                         ? 'No players with appearances in the selected matches.'
                         : 'No squad stats available yet.'}
