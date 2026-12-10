@@ -2384,16 +2384,15 @@ export default function SettingsView({
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
-                    padding: '0.7rem 1rem',
-                    marginLeft: '1rem',
+                    padding: '0.75rem 1rem',
                     background: 'var(--color-border-light)',
                     borderRadius: 'var(--radius-lg)',
                     marginBottom: '0.75rem'
                   }}
                 >
                   <div style={{ paddingRight: '1rem' }}>
-                    <div style={{ fontWeight: 600, fontSize: '0.85rem' }}>DC Highlights</div>
-                    <div style={{ fontSize: '0.73rem', color: 'var(--color-text-muted)' }}>
+                    <div style={{ fontWeight: 600, fontSize: '0.875rem' }}>DC Highlights</div>
+                    <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
                       Add optional highlight tags (goal-line clearance, last-ditch tackle, crucial block). Leave off for instant 1-tap action tagging.
                     </div>
                   </div>
