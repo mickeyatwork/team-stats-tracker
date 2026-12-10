@@ -537,6 +537,7 @@ export default function MatchesView({
   const resumeMatch = async (matchId, e) => {
     if (e) e.stopPropagation();
     const targetMatch = matches.find((m) => m.id === matchId);
+    if (targetMatch?.is_locked) return;
     setMatches(matches.map((m) => (m.id === matchId ? { ...m, status: 'active' } : m)));
     if (isOfflineId(matchId) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
       if (targetMatch) queueOfflineMatchSnapshot({ ...targetMatch, status: 'active' });
@@ -892,9 +893,9 @@ export default function MatchesView({
                   <div
                     key={match.id}
                     className="card match-card"
-                    style={{ cursor: isFinished ? 'default' : 'pointer' }}
+                    style={{ cursor: isFinished || match.is_locked ? 'default' : 'pointer' }}
                     onClick={
-                      !isFinished && !isEditingThisOpponent
+                      !isFinished && !match.is_locked && !isEditingThisOpponent
                         ? () => {
                             setActiveMatchId(match.id);
                             setCurrentView('match_tracker');
@@ -1038,25 +1039,46 @@ export default function MatchesView({
                           >
                             <Eye size={14} /> View Details
                           </button>
-                          <button
-                            type="button"
-                            onClick={(e) => resumeMatch(match.id, e)}
-                            className="btn btn-secondary"
-                            style={{
-                              flex: 1,
-                              minWidth: '110px',
-                              padding: '0.5rem 0.6rem',
-                              fontSize: '0.8rem',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              gap: '0.35rem',
-                              whiteSpace: 'nowrap'
-                            }}
-                          >
-                            <Edit2 size={14} /> Re-open Tracker
-                          </button>
+                          {!match.is_locked && (
+                            <button
+                              type="button"
+                              onClick={(e) => resumeMatch(match.id, e)}
+                              className="btn btn-secondary"
+                              style={{
+                                flex: 1,
+                                minWidth: '110px',
+                                padding: '0.5rem 0.6rem',
+                                fontSize: '0.8rem',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: '0.35rem',
+                                whiteSpace: 'nowrap'
+                              }}
+                            >
+                              <Edit2 size={14} /> Re-open Tracker
+                            </button>
+                          )}
                         </>
+                      ) : match.is_locked ? (
+                        <button
+                          type="button"
+                          onClick={(e) => viewMatchDetails(match.id, e)}
+                          className="btn btn-secondary"
+                          style={{
+                            flex: 1,
+                            width: '100%',
+                            padding: '0.5rem 0.6rem',
+                            fontSize: '0.825rem',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '0.35rem',
+                            whiteSpace: 'nowrap'
+                          }}
+                        >
+                          <Eye size={14} /> View Details
+                        </button>
                       ) : (
                         <button
                           type="button"

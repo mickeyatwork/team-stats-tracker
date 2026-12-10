@@ -92,8 +92,10 @@ export default function App() {
   const [returnToTournament, setReturnToTournament] = useState(() => initialNavStateRef.current?.returnToTournament || null);
 
   useEffect(() => {
+    if (!sessionUserId) return;
     try {
       const payload = {
+        userId: sessionUserId,
         currentView,
         activeMatchId,
         teamId: teamInfo?.id || initialNavStateRef.current?.teamId || null,
@@ -104,7 +106,7 @@ export default function App() {
     } catch {
       // ignore storage errors
     }
-  }, [currentView, activeMatchId, teamInfo?.id, activeTournamentName, returnToTournament]);
+  }, [sessionUserId, currentView, activeMatchId, teamInfo?.id, activeTournamentName, returnToTournament]);
 
   // Add Team Modal State
   const [showAddTeamModal, setShowAddTeamModal] = useState(false);
@@ -167,15 +169,47 @@ export default function App() {
   // Auth Subscription
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session: initialSession } }) => {
+      if (
+        initialSession?.user?.id &&
+        (!initialNavStateRef.current?.userId || initialNavStateRef.current.userId !== initialSession.user.id)
+      ) {
+        setCurrentView('matches');
+        setActiveMatchId(null);
+        setActiveTournamentName(null);
+        setReturnToTournament(null);
+      }
       setSession(initialSession);
       if (!initialSession) {
+        setCurrentView('matches');
+        setActiveMatchId(null);
+        setActiveTournamentName(null);
+        setReturnToTournament(null);
         setIsAppLoading(false);
       }
     });
 
     const {
       data: { subscription }
-    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      const prevUserId = sessionRef.current?.user?.id || null;
+      const nextUserId = nextSession?.user?.id || null;
+      if (event === 'SIGNED_OUT') {
+        try {
+          localStorage.removeItem(NAV_STATE_STORAGE_KEY);
+        } catch {
+          // ignore
+        }
+        initialNavStateRef.current = null;
+        setCurrentView('matches');
+        setActiveMatchId(null);
+        setActiveTournamentName(null);
+        setReturnToTournament(null);
+      } else if (event === 'SIGNED_IN' && nextUserId && nextUserId !== prevUserId) {
+        setCurrentView('matches');
+        setActiveMatchId(null);
+        setActiveTournamentName(null);
+        setReturnToTournament(null);
+      }
       setSession(nextSession);
     });
 
@@ -808,6 +842,8 @@ export default function App() {
       <ChangePasswordView
         email={session.user.email}
         onPasswordChanged={(updatedUser) => {
+          setCurrentView('matches');
+          setActiveMatchId(null);
           setSession((prev) =>
             prev
               ? {
@@ -954,7 +990,7 @@ export default function App() {
       );
     }
 
-    if (currentView === 'match_tracker' && activeMatch) {
+    if (currentView === 'match_tracker' && activeMatch && !activeMatch.is_locked) {
       return (
         <MatchTrackerView
           activeMatch={activeMatch}
@@ -979,7 +1015,7 @@ export default function App() {
       );
     }
 
-    if (currentView === 'match_report' && activeMatch) {
+    if ((currentView === 'match_report' || (currentView === 'match_tracker' && activeMatch?.is_locked)) && activeMatch) {
       return (
         <MatchReportView
           activeMatch={activeMatch}
