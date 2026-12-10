@@ -1,8 +1,10 @@
 import { useState, useEffect, useRef } from 'react';
-import { Target, Award, Shield, X, Check, ChevronDown, Clock, ArrowUp, ArrowDown, Trash2, Plus, Sparkles, HelpCircle, RotateCcw, Edit2, Crosshair, ShieldCheck, Star, Lock, Unlock } from 'lucide-react';
+import { Target, Award, Shield, X, Check, ChevronDown, Clock, ArrowUp, ArrowDown, Trash2, Plus, Sparkles, HelpCircle, RotateCcw, Edit2, Crosshair, ShieldCheck, Star, Lock, Unlock, Tag } from 'lucide-react';
 import TopNav from '../components/TopNav';
 import ConfirmDialog from '../components/ConfirmDialog';
 import PitchShotMap from '../components/PitchShotMap';
+import GoalDetailsModal, { GoalDetailsFields, GoalDetailBadges } from '../components/GoalDetailsModal';
+import { hasAnyGoalDetails } from '../utils/goalDetails';
 import { supabase } from '../supabaseClient';
 import {
   buildTimelineDisplayItems,
@@ -75,6 +77,13 @@ export default function MatchReportView({
   const [newGoalType, setNewGoalType] = useState('TEAM'); // 'TEAM' | 'OPPONENT'
   const [newGoalScorerId, setNewGoalScorerId] = useState('UNASSIGNED');
   const [newGoalAssisterId, setNewGoalAssisterId] = useState('');
+  const [newGoalFinishType, setNewGoalFinishType] = useState(null);
+  const [newGoalSource, setNewGoalSource] = useState(null);
+  const [newGoalFinishStyle, setNewGoalFinishStyle] = useState(null);
+  const [newGoalNote, setNewGoalNote] = useState('');
+
+  // Editing goal details on an existing timeline goal
+  const [editingGoalDetailsEvent, setEditingGoalDetailsEvent] = useState(null);
 
   // In-app Warning & Confirmation Dialog State
   const [dialogConfig, setDialogConfig] = useState(null);
@@ -261,6 +270,7 @@ export default function MatchReportView({
   const showPerformancePoints = isFeatureEnabled(teamInfo, FEATURE_KEYS.PERFORMANCE_POINTS);
   const showPotm = isFeatureEnabled(teamInfo, FEATURE_KEYS.PLAYER_OF_THE_MATCH);
   const showCaptain = isFeatureEnabled(teamInfo, FEATURE_KEYS.CAPTAIN);
+  const showGoalDetails = isFeatureEnabled(teamInfo, FEATURE_KEYS.GOAL_DETAILS);
   const perfWeights = getPerformanceWeights(teamInfo);
   const isCleanSheet = activeMatch.opponent_goals === 0 && !activeMatch.hide_score;
   const savedRoles = getSavedMatchRoles(activeMatch.id);
@@ -755,6 +765,38 @@ export default function MatchReportView({
     });
   };
 
+  // Update Goal Details on an existing timeline goal
+  const handleUpdateGoalDetails = async (eventId, details) => {
+    if (isFinished) return;
+    const cleanDetails = {
+      finish_type: details.finish_type || null,
+      goal_source: details.goal_source || null,
+      finish_style: details.finish_style || null,
+      goal_note: details.goal_note || null
+    };
+
+    setGoalEvents((prev) => {
+      const next = prev.map((e) => (e.id === eventId ? { ...e, ...cleanDetails } : e));
+      saveLocalTimelineEvents(activeMatch.id, next);
+      return next;
+    });
+    if (setAllGoalEvents) {
+      setAllGoalEvents((prev) => (prev || []).map((e) => (e.id === eventId ? { ...e, ...cleanDetails } : e)));
+    }
+
+    if (eventId && !String(eventId).startsWith('local-') && !String(eventId).startsWith('synthetic-') && !isOfflineId(activeMatch.id)) {
+      try {
+        const { error } = await supabase.from('goal_events').update(cleanDetails).eq('id', eventId);
+        if (error && !(error.message?.includes('column') || error.code === '42703' || error.code === 'PGRST204')) {
+          console.warn('Error updating goal details:', error);
+        }
+      } catch (err) {
+        console.warn('Error updating goal details:', err);
+      }
+    }
+    setEditingGoalDetailsEvent(null);
+  };
+
   // Add new goal
   const handleAddGoal = async () => {
     if (isFinished) return;
@@ -785,8 +827,33 @@ export default function MatchReportView({
       assister_id: !isOpponent && newGoalAssisterId ? newGoalAssisterId : null,
       created_at: nextTime
     };
+    if (!isOpponent && showGoalDetails) {
+      if (newGoalFinishType) payload.finish_type = newGoalFinishType;
+      if (newGoalSource) payload.goal_source = newGoalSource;
+      if (newGoalFinishStyle) payload.finish_style = newGoalFinishStyle;
+      if (newGoalNote?.trim()) payload.goal_note = newGoalNote.trim();
+    }
 
-    const { data: newEvt, error } = await supabase.from('goal_events').insert([payload]).select().single();
+    let { data: newEvt, error } = await supabase.from('goal_events').insert([payload]).select().single();
+    if (error && (error.message?.includes('column') || error.code === '42703' || error.code === 'PGRST204')) {
+      const fallbackPayload = {
+        match_id: activeMatch.id,
+        scorer_id: payload.scorer_id,
+        assister_id: payload.assister_id,
+        created_at: payload.created_at
+      };
+      const retry = await supabase.from('goal_events').insert([fallbackPayload]).select().single();
+      newEvt = retry.data
+        ? {
+            ...retry.data,
+            finish_type: payload.finish_type || null,
+            goal_source: payload.goal_source || null,
+            finish_style: payload.finish_style || null,
+            goal_note: payload.goal_note || null
+          }
+        : null;
+      error = retry.error;
+    }
     if (error || !newEvt) {
       console.error('Error adding goal event:', error);
       return;
@@ -855,6 +922,10 @@ export default function MatchReportView({
     setAddGoalModalOpen(false);
     setNewGoalScorerId('UNASSIGNED');
     setNewGoalAssisterId('');
+    setNewGoalFinishType(null);
+    setNewGoalSource(null);
+    setNewGoalFinishStyle(null);
+    setNewGoalNote('');
   };
 
   return (
@@ -1199,10 +1270,21 @@ export default function MatchReportView({
                             </div>
                           </>
                         )}
+                        {!isOpponent && <GoalDetailBadges event={item} />}
                       </div>
 
                       {!isFinished && (
                         <div className="timeline-actions">
+                          {showGoalDetails && !isOpponent && (
+                            <button
+                              type="button"
+                              className={`btn-timeline-tag ${hasAnyGoalDetails(item) ? 'has-tags' : ''}`}
+                              onClick={() => setEditingGoalDetailsEvent(item)}
+                              title={hasAnyGoalDetails(item) ? 'Edit goal details' : 'Tag goal details'}
+                            >
+                              <Tag size={12} />
+                            </button>
+                          )}
                           <select
                             className="timeline-period-select"
                             value={item.period || '1H'}
@@ -1765,7 +1847,7 @@ export default function MatchReportView({
       {/* Modal: Add Goal Manually */}
       {addGoalModalOpen && (
         <div className="modal-overlay">
-          <div className="modal-content" style={{ maxWidth: '440px' }}>
+          <div className="modal-content" style={{ maxWidth: '460px', maxHeight: '90vh', display: 'flex', flexDirection: 'column' }}>
             <div className="flex-between mb-3">
               <h3 className="title-md" style={{ margin: 0 }}>Add Goal to Timeline</h3>
               <button className="btn-icon" onClick={() => setAddGoalModalOpen(false)}>
@@ -1773,69 +1855,87 @@ export default function MatchReportView({
               </button>
             </div>
 
-            <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.25rem' }}>
-              <button
-                type="button"
-                className={`btn ${newGoalType === 'TEAM' ? 'btn-primary' : 'btn-secondary'}`}
-                style={{ flex: 1 }}
-                onClick={() => setNewGoalType('TEAM')}
-              >
-                {teamInfo.name} Goal
-              </button>
-              <button
-                type="button"
-                className={`btn ${newGoalType === 'OPPONENT' ? 'btn-primary' : 'btn-secondary'}`}
-                style={{ flex: 1 }}
-                onClick={() => setNewGoalType('OPPONENT')}
-              >
-                {activeMatch.opponent} Goal
-              </button>
-            </div>
+            <div style={{ overflowY: 'auto', flex: 1, paddingRight: '0.15rem' }}>
+              <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.25rem' }}>
+                <button
+                  type="button"
+                  className={`btn ${newGoalType === 'TEAM' ? 'btn-primary' : 'btn-secondary'}`}
+                  style={{ flex: 1 }}
+                  onClick={() => setNewGoalType('TEAM')}
+                >
+                  {teamInfo.name} Goal
+                </button>
+                <button
+                  type="button"
+                  className={`btn ${newGoalType === 'OPPONENT' ? 'btn-primary' : 'btn-secondary'}`}
+                  style={{ flex: 1 }}
+                  onClick={() => setNewGoalType('OPPONENT')}
+                >
+                  {activeMatch.opponent} Goal
+                </button>
+              </div>
 
-            {newGoalType === 'TEAM' ? (
-              <>
-                <div className="form-group mb-3">
-                  <label className="form-label">Goalscorer</label>
-                  <select
-                    className="form-control"
-                    value={newGoalScorerId}
-                    onChange={(e) => {
-                      setNewGoalScorerId(e.target.value);
-                      if (newGoalAssisterId === e.target.value) setNewGoalAssisterId('');
-                    }}
-                  >
-                    <option value="UNASSIGNED">Unassigned Team Goal</option>
-                    {playersInMatch.map((p) => (
-                      <option key={p.id} value={p.id}>{p.name}</option>
-                    ))}
-                  </select>
-                </div>
-
-                {newGoalScorerId !== 'UNASSIGNED' && (
-                  <div className="form-group mb-4">
-                    <label className="form-label">Assist (Optional)</label>
+              {newGoalType === 'TEAM' ? (
+                <>
+                  <div className="form-group mb-3">
+                    <label className="form-label">Goalscorer</label>
                     <select
                       className="form-control"
-                      value={newGoalAssisterId}
-                      onChange={(e) => setNewGoalAssisterId(e.target.value)}
+                      value={newGoalScorerId}
+                      onChange={(e) => {
+                        setNewGoalScorerId(e.target.value);
+                        if (newGoalAssisterId === e.target.value) setNewGoalAssisterId('');
+                      }}
                     >
-                      <option value="">No Assist (Unassisted)</option>
-                      {playersInMatch
-                        .filter((p) => p.id !== newGoalScorerId)
-                        .map((p) => (
-                          <option key={p.id} value={p.id}>{p.name}</option>
-                        ))}
+                      <option value="UNASSIGNED">Unassigned Team Goal</option>
+                      {playersInMatch.map((p) => (
+                        <option key={p.id} value={p.id}>{p.name}</option>
+                      ))}
                     </select>
                   </div>
-                )}
-              </>
-            ) : (
-              <p style={{ fontSize: '0.875rem', color: 'var(--color-text-muted)', marginBottom: '1.5rem' }}>
-                This will add an opposition goal for <strong>{activeMatch.opponent}</strong> at the end of the timeline and increment the opponent score.
-              </p>
-            )}
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+                  {newGoalScorerId !== 'UNASSIGNED' && (
+                    <div className="form-group mb-3">
+                      <label className="form-label">Assist (Optional)</label>
+                      <select
+                        className="form-control"
+                        value={newGoalAssisterId}
+                        onChange={(e) => setNewGoalAssisterId(e.target.value)}
+                      >
+                        <option value="">No Assist (Unassisted)</option>
+                        {playersInMatch
+                          .filter((p) => p.id !== newGoalScorerId)
+                          .map((p) => (
+                            <option key={p.id} value={p.id}>{p.name}</option>
+                          ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {showGoalDetails && (
+                    <div style={{ borderTop: '1px solid var(--color-border-light)', paddingTop: '0.75rem', marginBottom: '1rem' }}>
+                      <GoalDetailsFields
+                        compact
+                        finishType={newGoalFinishType}
+                        onChangeFinishType={setNewGoalFinishType}
+                        goalSource={newGoalSource}
+                        onChangeGoalSource={setNewGoalSource}
+                        finishStyle={newGoalFinishStyle}
+                        onChangeFinishStyle={setNewGoalFinishStyle}
+                        goalNote={newGoalNote}
+                        onChangeGoalNote={setNewGoalNote}
+                      />
+                    </div>
+                  )}
+                </>
+              ) : (
+                <p style={{ fontSize: '0.875rem', color: 'var(--color-text-muted)', marginBottom: '1.5rem' }}>
+                  This will add an opposition goal for <strong>{activeMatch.opponent}</strong> at the end of the timeline and increment the opponent score.
+                </p>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', borderTop: '1px solid var(--color-border-light)', paddingTop: '0.75rem', marginTop: '0.5rem' }}>
               <button
                 type="button"
                 className="btn btn-secondary"
@@ -1854,6 +1954,28 @@ export default function MatchReportView({
           </div>
         </div>
       )}
+
+      {/* Goal Details Edit Modal */}
+      <GoalDetailsModal
+        isOpen={Boolean(editingGoalDetailsEvent)}
+        mode="edit"
+        title="Edit Goal Details"
+        subtitle={
+          editingGoalDetailsEvent
+            ? `Goal #${editingGoalDetailsEvent.orderNumber} — ${editingGoalDetailsEvent.scorerName}`
+            : ''
+        }
+        initialFinishType={editingGoalDetailsEvent?.finish_type}
+        initialGoalSource={editingGoalDetailsEvent?.goal_source}
+        initialFinishStyle={editingGoalDetailsEvent?.finish_style}
+        initialGoalNote={editingGoalDetailsEvent?.goal_note}
+        onSave={(details) => {
+          if (editingGoalDetailsEvent) {
+            handleUpdateGoalDetails(editingGoalDetailsEvent.id, details);
+          }
+        }}
+        onClose={() => setEditingGoalDetailsEvent(null)}
+      />
 
       {/* Player of the Match Modal */}
       {showPotm && showPotmDialog && (

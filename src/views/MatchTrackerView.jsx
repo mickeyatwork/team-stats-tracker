@@ -1,7 +1,9 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
-import { Plus, Target, Award, Shield, CheckCircle, EyeOff, Edit2, Check, X, Users, Clock, ChevronUp, ChevronDown, Trash2, UserPlus, Crosshair, ShieldCheck, ArrowUpDown, RotateCcw, GripVertical, Star, Pin, Sun } from 'lucide-react';
+import { Plus, Target, Award, Shield, CheckCircle, EyeOff, Edit2, Check, X, Users, Clock, ChevronUp, ChevronDown, Trash2, UserPlus, Crosshair, ShieldCheck, ArrowUpDown, RotateCcw, GripVertical, Star, Pin, Sun, Tag } from 'lucide-react';
 import TopNav from '../components/TopNav';
 import PitchShotMap from '../components/PitchShotMap';
+import GoalDetailsModal, { GoalDetailsFields, GoalDetailBadges } from '../components/GoalDetailsModal';
+import { hasAnyGoalDetails } from '../utils/goalDetails';
 import { supabase } from '../supabaseClient';
 import {
   buildTimelineDisplayItems,
@@ -67,6 +69,8 @@ export default function MatchTrackerView({
   const [attemptModalPlayer, setAttemptModalPlayer] = useState(null);
   const [shotModal, setShotModal] = useState(null); // { step: 'pitch'|'player'|'outcome', location: {x,y}|null, playerId: string|null, fromPlayerRow: boolean }
   const [pendingGoalLocation, setPendingGoalLocation] = useState(null);
+  const [pendingGoalDetails, setPendingGoalDetails] = useState(null); // { scorerId, assisterId, shotLoc }
+  const [editingGoalDetailsEvent, setEditingGoalDetailsEvent] = useState(null);
   const [playerToRemove, setPlayerToRemove] = useState(null); // { id, name }
   const [viewMode, setViewMode] = useState(() => {
     return localStorage.getItem('matchTrackerViewMode') || 'table';
@@ -148,6 +152,7 @@ export default function MatchTrackerView({
   const showDC = isFeatureEnabled(teamInfo, FEATURE_KEYS.DEFENSIVE_CONTRIBUTIONS);
   const showPotm = isFeatureEnabled(teamInfo, FEATURE_KEYS.PLAYER_OF_THE_MATCH);
   const showCaptain = isFeatureEnabled(teamInfo, FEATURE_KEYS.CAPTAIN);
+  const showGoalDetails = isFeatureEnabled(teamInfo, FEATURE_KEYS.GOAL_DETAILS);
 
   useEffect(() => {
     setColumnOrder(getTrackerColumnOrder(teamInfo));
@@ -709,6 +714,10 @@ export default function MatchTrackerView({
           : null,
       assisterId: matchedGoal?.assister_id || null,
       matchedGoalEventId: matchedGoal?.id || null,
+      finishType: matchedGoal?.finish_type || null,
+      goalSource: matchedGoal?.goal_source || null,
+      finishStyle: matchedGoal?.finish_style || null,
+      goalNote: matchedGoal?.goal_note || '',
       isRepositioning: false,
       confirmDelete: false,
       saving: false
@@ -719,7 +728,19 @@ export default function MatchTrackerView({
     if (!editingShot || !editingShot.playerId || editingShot.saving) return;
     setEditingShot((prev) => (prev ? { ...prev, saving: true } : prev));
 
-    const { original, playerId: newPlayerId, result: newResult, location, assisterId: newAssisterId, matchedGoalEventId } = editingShot;
+    const {
+      original,
+      playerId: newPlayerId,
+      result: newResult,
+      location,
+      assisterId: newAssisterId,
+      matchedGoalEventId,
+      finishType: newFinishType,
+      goalSource: newGoalSource,
+      finishStyle: newFinishStyle,
+      goalNote: newGoalNote
+    } = editingShot;
+    const cleanGoalNote = newGoalNote?.trim() || null;
     const oldPlayerId = original.player_id;
     const oldResult = original.result;
     const wasScored = oldResult === 'scored';
@@ -808,14 +829,37 @@ export default function MatchTrackerView({
         }
       }
       if (matchedGoal) {
-        const updatedGoalEvt = { ...matchedGoal, scorer_id: newPlayerId, assister_id: effectiveNewAssister };
+        const goalDetailFields = showGoalDetails
+          ? {
+              finish_type: newFinishType || null,
+              goal_source: newGoalSource || null,
+              finish_style: newFinishStyle || null,
+              goal_note: cleanGoalNote
+            }
+          : {};
+        const updatedGoalEvt = {
+          ...matchedGoal,
+          scorer_id: newPlayerId,
+          assister_id: effectiveNewAssister,
+          ...goalDetailFields
+        };
         nextGoalEvents = goalEvents.map((e) => (String(e.id) === String(matchedGoal.id) ? updatedGoalEvt : e));
         if (!isOfflineId(activeMatch.id) && (typeof navigator === 'undefined' || navigator.onLine) && !String(matchedGoal.id).startsWith('local-') && !String(matchedGoal.id).startsWith('synthetic-')) {
           try {
-            await supabase
+            const { error: updErr } = await supabase
               .from('goal_events')
-              .update({ scorer_id: newPlayerId, assister_id: effectiveNewAssister })
+              .update({
+                scorer_id: newPlayerId,
+                assister_id: effectiveNewAssister,
+                ...goalDetailFields
+              })
               .eq('id', matchedGoal.id);
+            if (updErr && (updErr.message?.includes('column') || updErr.code === '42703' || updErr.code === 'PGRST204')) {
+              await supabase
+                .from('goal_events')
+                .update({ scorer_id: newPlayerId, assister_id: effectiveNewAssister })
+                .eq('id', matchedGoal.id);
+            }
           } catch (err) {
             console.warn('Could not update goal_event:', err);
           }
@@ -856,10 +900,36 @@ export default function MatchTrackerView({
         period: original.period || matchPeriod,
         created_at: original.created_at || new Date().toISOString()
       };
+      if (showGoalDetails) {
+        if (newFinishType) evtPayload.finish_type = newFinishType;
+        if (newGoalSource) evtPayload.goal_source = newGoalSource;
+        if (newFinishStyle) evtPayload.finish_style = newFinishStyle;
+        if (cleanGoalNote) evtPayload.goal_note = cleanGoalNote;
+      }
       let insertedEvt = { ...evtPayload, id: `local-${activeMatch.id}-${Date.now()}` };
       if (!isOfflineId(activeMatch.id) && (typeof navigator === 'undefined' || navigator.onLine)) {
         try {
-          const { data: newEvt, error: evtErr } = await supabase.from('goal_events').insert([evtPayload]).select().single();
+          let { data: newEvt, error: evtErr } = await supabase.from('goal_events').insert([evtPayload]).select().single();
+          if (evtErr && (evtErr.message?.includes('column') || evtErr.code === '42703' || evtErr.code === 'PGRST204')) {
+            const fallbackPayload = {
+              match_id: activeMatch.id,
+              scorer_id: newPlayerId,
+              assister_id: effectiveNewAssister,
+              period: evtPayload.period,
+              created_at: evtPayload.created_at
+            };
+            const retry = await supabase.from('goal_events').insert([fallbackPayload]).select().single();
+            newEvt = retry.data
+              ? {
+                  ...retry.data,
+                  finish_type: evtPayload.finish_type || null,
+                  goal_source: evtPayload.goal_source || null,
+                  finish_style: evtPayload.finish_style || null,
+                  goal_note: evtPayload.goal_note || null
+                }
+              : null;
+            evtErr = retry.error;
+          }
           if (!evtErr && newEvt) insertedEvt = newEvt;
         } catch (err) {
           console.warn('Could not insert goal_event:', err);
@@ -981,6 +1051,23 @@ export default function MatchTrackerView({
     setAssistModalScorer(null);
     setPendingGoalLocation(null);
 
+    if (showGoalDetails) {
+      setPendingGoalDetails({ scorerId, assisterId, shotLoc });
+      return;
+    }
+
+    await commitGoalEvent({ scorerId, assisterId, shotLoc });
+  };
+
+  const commitGoalEvent = async ({
+    scorerId,
+    assisterId,
+    shotLoc,
+    finishType = null,
+    goalSource = null,
+    finishStyle = null,
+    goalNote = null
+  }) => {
     // Get current state to ensure we have the latest values for DB
     const m = matches.find((x) => x.id === activeMatch.id);
     if (!m) return;
@@ -1073,10 +1160,27 @@ export default function MatchTrackerView({
       period: matchPeriod,
       created_at: new Date().toISOString()
     };
+    if (finishType) evtPayload.finish_type = finishType;
+    if (goalSource) evtPayload.goal_source = goalSource;
+    if (finishStyle) evtPayload.finish_style = finishStyle;
+    if (goalNote) evtPayload.goal_note = goalNote;
+
     let resolvedEvt = { ...evtPayload, id: `local-${activeMatch.id}-${Date.now()}` };
     if (!isOfflineId(activeMatch.id) && (typeof navigator === 'undefined' || navigator.onLine)) {
       try {
-        const { data: newEvt, error: evtError } = await supabase.from('goal_events').insert([evtPayload]).select().single();
+        let { data: newEvt, error: evtError } = await supabase.from('goal_events').insert([evtPayload]).select().single();
+        if (evtError && (evtError.message?.includes('column') || evtError.code === '42703' || evtError.code === 'PGRST204')) {
+          const fallbackPayload = {
+            match_id: activeMatch.id,
+            scorer_id: scorerId,
+            assister_id: assisterId,
+            period: matchPeriod,
+            created_at: evtPayload.created_at
+          };
+          const retry = await supabase.from('goal_events').insert([fallbackPayload]).select().single();
+          newEvt = retry.data ? { ...retry.data, finish_type: finishType, goal_source: goalSource, finish_style: finishStyle, goal_note: goalNote } : null;
+          evtError = retry.error;
+        }
         if (!evtError && newEvt) {
           resolvedEvt = newEvt;
         }
@@ -1115,6 +1219,36 @@ export default function MatchTrackerView({
         console.warn('Could not insert scored attempt_event:', err);
       }
     }
+  };
+
+  const handleUpdateGoalDetails = async (eventId, details) => {
+    const cleanDetails = {
+      finish_type: details.finish_type || null,
+      goal_source: details.goal_source || null,
+      finish_style: details.finish_style || null,
+      goal_note: details.goal_note || null
+    };
+
+    setGoalEvents((prev) => {
+      const next = prev.map((e) => (e.id === eventId ? { ...e, ...cleanDetails } : e));
+      saveLocalTimelineEvents(activeMatch.id, next);
+      return next;
+    });
+    if (setAllGoalEvents) {
+      setAllGoalEvents((prev) => (prev || []).map((e) => (e.id === eventId ? { ...e, ...cleanDetails } : e)));
+    }
+
+    if (eventId && !String(eventId).startsWith('local-') && !String(eventId).startsWith('synthetic-') && !isOfflineId(activeMatch.id)) {
+      try {
+        const { error } = await supabase.from('goal_events').update(cleanDetails).eq('id', eventId);
+        if (error && !(error.message?.includes('column') || error.code === '42703' || error.code === 'PGRST204')) {
+          console.warn('Could not update goal details:', error);
+        }
+      } catch (err) {
+        console.warn('Could not update goal details:', err);
+      }
+    }
+    setEditingGoalDetailsEvent(null);
   };
 
   const processGoalDecrement = async (playerId) => {
@@ -2231,6 +2365,31 @@ export default function MatchTrackerView({
           </div>
         )}
 
+        {/* Goal Details (when outcome is Goal and feature is enabled) */}
+        {editingShot.result === 'scored' && showGoalDetails && (
+          <div className="shot-edit-row" style={{ borderTop: '1px solid var(--color-border-light)', paddingTop: '0.65rem' }}>
+            <GoalDetailsFields
+              compact
+              finishType={editingShot.finishType}
+              onChangeFinishType={(val) =>
+                setEditingShot((prev) => (prev ? { ...prev, finishType: val } : prev))
+              }
+              goalSource={editingShot.goalSource}
+              onChangeGoalSource={(val) =>
+                setEditingShot((prev) => (prev ? { ...prev, goalSource: val } : prev))
+              }
+              finishStyle={editingShot.finishStyle}
+              onChangeFinishStyle={(val) =>
+                setEditingShot((prev) => (prev ? { ...prev, finishStyle: val } : prev))
+              }
+              goalNote={editingShot.goalNote}
+              onChangeGoalNote={(val) =>
+                setEditingShot((prev) => (prev ? { ...prev, goalNote: val } : prev))
+              }
+            />
+          </div>
+        )}
+
         {/* Actions */}
         <div className="shot-edit-actions">
           {!editingShot.confirmDelete ? (
@@ -2699,10 +2858,21 @@ export default function MatchTrackerView({
                             )}
                           </div>
                         )}
+                        {!goal.isOpponent && <GoalDetailBadges event={goal} />}
                       </div>
 
                       {activeMatch?.status !== 'finished' && (
                         <div className="timeline-actions">
+                          {showGoalDetails && !goal.isOpponent && (
+                            <button
+                              type="button"
+                              onClick={() => setEditingGoalDetailsEvent(goal)}
+                              className={`btn-timeline-tag ${hasAnyGoalDetails(goal) ? 'has-tags' : ''}`}
+                              title={hasAnyGoalDetails(goal) ? 'Edit goal details' : 'Tag goal details'}
+                            >
+                              <Tag size={12} />
+                            </button>
+                          )}
                           <select
                             className="timeline-period-select"
                             value={goal.period || '1H'}
@@ -3705,6 +3875,68 @@ export default function MatchTrackerView({
             </div>
           </div>
         )}
+        {/* Goal Details Capture Modal (optional step after selecting assister) */}
+        <GoalDetailsModal
+          isOpen={Boolean(pendingGoalDetails)}
+          mode="capture"
+          title="Goal Details"
+          subtitle={
+            pendingGoalDetails
+              ? `${playersInMatch.find((p) => p.id === pendingGoalDetails.scorerId)?.name || 'Scorer'}${
+                  pendingGoalDetails.assisterId
+                    ? ` (Assist: ${playersInMatch.find((p) => p.id === pendingGoalDetails.assisterId)?.name || 'Teammate'})`
+                    : ' (Solo Goal)'
+                }`
+              : ''
+          }
+          onSave={async (details) => {
+            const pending = pendingGoalDetails;
+            setPendingGoalDetails(null);
+            if (!pending) return;
+            await commitGoalEvent({
+              scorerId: pending.scorerId,
+              assisterId: pending.assisterId,
+              shotLoc: pending.shotLoc,
+              finishType: details.finish_type,
+              goalSource: details.goal_source,
+              finishStyle: details.finish_style,
+              goalNote: details.goal_note
+            });
+          }}
+          onSkip={async () => {
+            const pending = pendingGoalDetails;
+            setPendingGoalDetails(null);
+            if (!pending) return;
+            await commitGoalEvent({
+              scorerId: pending.scorerId,
+              assisterId: pending.assisterId,
+              shotLoc: pending.shotLoc
+            });
+          }}
+        />
+
+        {/* Goal Details Edit Modal (for tagging/editing an existing timeline goal) */}
+        <GoalDetailsModal
+          isOpen={Boolean(editingGoalDetailsEvent)}
+          mode="edit"
+          title="Edit Goal Details"
+          subtitle={
+            editingGoalDetailsEvent
+              ? `Goal #${editingGoalDetailsEvent.orderNumber} — ${editingGoalDetailsEvent.scorerName}`
+              : ''
+          }
+          initialFinishType={editingGoalDetailsEvent?.finish_type}
+          initialGoalSource={editingGoalDetailsEvent?.goal_source}
+          initialFinishStyle={editingGoalDetailsEvent?.finish_style}
+          initialGoalNote={editingGoalDetailsEvent?.goal_note}
+          onSave={(details) => {
+            if (editingGoalDetailsEvent) {
+              handleUpdateGoalDetails(editingGoalDetailsEvent.id, details);
+            }
+          }}
+          onClose={() => setEditingGoalDetailsEvent(null)}
+        />
+
         {/* Assign Unassigned Goal Modal */}
         {assigningGoalEvent && (
           <div style={{

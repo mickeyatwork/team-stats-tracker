@@ -397,16 +397,34 @@ export async function flushOfflineSyncQueue(supabase, callbacks = {}) {
       if (eventsToSync.length > 0) {
         // Replace match goal_events in DB to preserve exact timeline order & assignments
         await supabase.from('goal_events').delete().eq('match_id', realMatchId);
-        const rowsToInsert = eventsToSync.map((e, idx) => ({
-          match_id: realMatchId,
-          scorer_id: e.scorer_id || 'UNASSIGNED',
-          assister_id: e.assister_id || null,
-          created_at: e.created_at || new Date(Date.now() + idx * 1000).toISOString()
-        }));
-        const { data: insertedEvents } = await supabase
+        const rowsToInsert = eventsToSync.map((e, idx) => {
+          const row = {
+            match_id: realMatchId,
+            scorer_id: e.scorer_id || 'UNASSIGNED',
+            assister_id: e.assister_id || null,
+            created_at: e.created_at || new Date(Date.now() + idx * 1000).toISOString()
+          };
+          if (e.period) row.period = e.period;
+          if (e.finish_type) row.finish_type = e.finish_type;
+          if (e.goal_source) row.goal_source = e.goal_source;
+          if (e.finish_style) row.finish_style = e.finish_style;
+          if (e.goal_note) row.goal_note = e.goal_note;
+          return row;
+        });
+        let { data: insertedEvents, error: insertEvtErr } = await supabase
           .from('goal_events')
           .insert(rowsToInsert)
           .select();
+        if (insertEvtErr && (insertEvtErr.message?.includes('column') || insertEvtErr.code === '42703')) {
+          const fallbackRows = eventsToSync.map((e, idx) => ({
+            match_id: realMatchId,
+            scorer_id: e.scorer_id || 'UNASSIGNED',
+            assister_id: e.assister_id || null,
+            created_at: e.created_at || new Date(Date.now() + idx * 1000).toISOString()
+          }));
+          const retry = await supabase.from('goal_events').insert(fallbackRows).select();
+          insertedEvents = retry.data;
+        }
 
         const finalEvents = (insertedEvents && insertedEvents.length > 0)
           ? insertedEvents
