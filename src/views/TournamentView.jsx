@@ -284,14 +284,17 @@ export default function TournamentView({
   };
 
   const openMatch = (matchId, viewType) => {
+    const target = matches.find((m) => m.id === matchId);
+    const safeView = target?.is_locked && viewType === 'match_tracker' ? 'match_report' : viewType;
     setActiveMatchId(matchId);
     if (setReturnToTournament) setReturnToTournament(tournamentName);
-    setCurrentView(viewType);
+    setCurrentView(safeView);
   };
 
   const resumeMatch = async (matchId, e) => {
     if (e) e.stopPropagation();
     const target = matches.find((m) => m.id === matchId);
+    if (target?.is_locked) return;
     setMatches((prev) => prev.map((m) => (m.id === matchId ? { ...m, status: 'active' } : m)));
     if (isOfflineId(matchId) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
       if (target) queueOfflineMatchSnapshot({ ...target, status: 'active' });
@@ -727,24 +730,48 @@ export default function TournamentView({
                               >
                                 <Eye size={13} /> View Details
                               </button>
-                              <button
-                                type="button"
-                                onClick={(e) => resumeMatch(m.id, e)}
-                                className="btn btn-secondary"
-                                style={{
-                                  flex: 1,
-                                  padding: '0.45rem 0.5rem',
-                                  fontSize: '0.78rem',
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'center',
-                                  gap: '0.3rem',
-                                  whiteSpace: 'nowrap'
-                                }}
-                              >
-                                <Edit2 size={13} /> Re-open Tracker
-                              </button>
+                              {!m.is_locked && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => resumeMatch(m.id, e)}
+                                  className="btn btn-secondary"
+                                  style={{
+                                    flex: 1,
+                                    padding: '0.45rem 0.5rem',
+                                    fontSize: '0.78rem',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    gap: '0.3rem',
+                                    whiteSpace: 'nowrap'
+                                  }}
+                                >
+                                  <Edit2 size={13} /> Re-open Tracker
+                                </button>
+                              )}
                             </>
+                          ) : m.is_locked ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openMatch(m.id, 'match_report');
+                              }}
+                              className="btn btn-secondary"
+                              style={{
+                                flex: 1,
+                                width: '100%',
+                                padding: '0.45rem 0.6rem',
+                                fontSize: '0.8rem',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: '0.3rem',
+                                whiteSpace: 'nowrap'
+                              }}
+                            >
+                              <Eye size={13} /> View Details
+                            </button>
                           ) : (
                             <button
                               type="button"
@@ -927,24 +954,48 @@ export default function TournamentView({
                               >
                                 <Eye size={13} /> View Details
                               </button>
-                              <button
-                                type="button"
-                                onClick={(e) => resumeMatch(m.id, e)}
-                                className="btn btn-secondary"
-                                style={{
-                                  flex: 1,
-                                  padding: '0.45rem 0.5rem',
-                                  fontSize: '0.78rem',
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'center',
-                                  gap: '0.3rem',
-                                  whiteSpace: 'nowrap'
-                                }}
-                              >
-                                <Edit2 size={13} /> Re-open Tracker
-                              </button>
+                              {!m.is_locked && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => resumeMatch(m.id, e)}
+                                  className="btn btn-secondary"
+                                  style={{
+                                    flex: 1,
+                                    padding: '0.45rem 0.5rem',
+                                    fontSize: '0.78rem',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    gap: '0.3rem',
+                                    whiteSpace: 'nowrap'
+                                  }}
+                                >
+                                  <Edit2 size={13} /> Re-open Tracker
+                                </button>
+                              )}
                             </>
+                          ) : m.is_locked ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openMatch(m.id, 'match_report');
+                              }}
+                              className="btn btn-secondary"
+                              style={{
+                                flex: 1,
+                                width: '100%',
+                                padding: '0.45rem 0.6rem',
+                                fontSize: '0.8rem',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: '0.3rem',
+                                whiteSpace: 'nowrap'
+                              }}
+                            >
+                              <Eye size={13} /> View Details
+                            </button>
                           ) : (
                             <button
                               type="button"
