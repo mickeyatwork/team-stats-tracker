@@ -75,7 +75,7 @@ export const getDCHistoryMatches = (teamInfo) => {
  * Merges team custom settings over system defaults.
  */
 export const getPerformanceWeights = (teamInfo) => {
-  const custom = teamInfo?.settings?.performance_weights;
+  const custom = teamInfo?.club_settings?.performance_weights || teamInfo?.settings?.performance_weights;
   if (!custom || typeof custom !== 'object') {
     if (teamInfo?.id) {
       try {
@@ -129,25 +129,46 @@ export const calculatePerformancePoints = ({ goals = 0, assists = 0, cleanSheets
 };
 
 /**
- * Checks if a specific feature is enabled for a given team.
- * @param {Object} teamInfo - The active team object
- * @param {string} featureKey - Key from FEATURE_KEYS
- * @returns {boolean}
+ * Checks if a specific feature is enabled for a given team (inheriting club-level switches first).
+ * Priority:
+ *  1. Club-level settings (teamInfo.club_settings[featureKey])
+ *  2. Club-scoped localStorage (club_feat_<clubId>_<featureKey>)
+ *  3. Legacy team-level settings (teamInfo.settings[featureKey])
+ *  4. Direct property on teamInfo
+ *  5. Team-scoped localStorage (team_feat_<teamId>_<featureKey>)
+ *  6. System default
  */
 export const isFeatureEnabled = (teamInfo, featureKey) => {
   if (!teamInfo) return DEFAULT_FEATURE_STATE[featureKey] ?? true;
 
-  // 1. Check if defined in teamInfo.settings (JSONB or object)
+  // 1. Club-level settings (JSONB attached from club.settings)
+  if (teamInfo.club_settings && typeof teamInfo.club_settings[featureKey] === 'boolean') {
+    return teamInfo.club_settings[featureKey];
+  }
+
+  // 2. Persistent localStorage scoped to club ID
+  if (teamInfo.club_id) {
+    try {
+      const clubStored = localStorage.getItem(`club_feat_${teamInfo.club_id}_${featureKey}`);
+      if (clubStored !== null) {
+        return clubStored === 'true';
+      }
+    } catch {
+      // LocalStorage access fallback
+    }
+  }
+
+  // 3. Legacy team-level settings (JSONB or object)
   if (teamInfo.settings && typeof teamInfo.settings[featureKey] === 'boolean') {
     return teamInfo.settings[featureKey];
   }
 
-  // 2. Check if defined directly on teamInfo object
+  // 4. Direct property on teamInfo object
   if (typeof teamInfo[featureKey] === 'boolean') {
     return teamInfo[featureKey];
   }
 
-  // 3. Check persistent localStorage scoped to team ID
+  // 5. Persistent localStorage scoped to team ID
   if (teamInfo.id) {
     try {
       const stored = localStorage.getItem(`team_feat_${teamInfo.id}_${featureKey}`);
@@ -159,8 +180,42 @@ export const isFeatureEnabled = (teamInfo, featureKey) => {
     }
   }
 
-  // 4. Fallback to default state
+  // 6. Fallback to default state
   return DEFAULT_FEATURE_STATE[featureKey] ?? true;
+};
+
+/**
+ * Checks if a specific feature is enabled for a given club object,
+ * with optional fallback to a team belonging to that club.
+ */
+export const isClubFeatureEnabled = (club, featureKey, fallbackTeam = null) => {
+  if (club?.settings && typeof club.settings[featureKey] === 'boolean') {
+    return club.settings[featureKey];
+  }
+  if (club?.id) {
+    try {
+      const stored = localStorage.getItem(`club_feat_${club.id}_${featureKey}`);
+      if (stored !== null) return stored === 'true';
+    } catch {
+      // fallback
+    }
+  }
+  if (fallbackTeam) {
+    return isFeatureEnabled(fallbackTeam, featureKey);
+  }
+  return DEFAULT_FEATURE_STATE[featureKey] ?? true;
+};
+
+/**
+ * Saves a feature flag state locally for a club.
+ */
+export const setClubFeatureFlag = (clubId, featureKey, isEnabled) => {
+  if (!clubId) return;
+  try {
+    localStorage.setItem(`club_feat_${clubId}_${featureKey}`, String(isEnabled));
+  } catch (e) {
+    console.error('Failed to set club feature flag in localStorage', e);
+  }
 };
 
 /**

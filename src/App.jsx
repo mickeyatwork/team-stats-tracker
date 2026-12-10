@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { supabase } from './supabaseClient';
 import AuthView from './views/AuthView';
+import ChangePasswordView from './views/ChangePasswordView';
 import TeamSetupView from './views/TeamSetupView';
 import MatchesView from './views/MatchesView';
 import MatchTrackerView from './views/MatchTrackerView';
@@ -264,9 +265,9 @@ export default function App() {
       }
       setAllClubs(clubsList);
 
-      // 3. Fetch User Assignments if Normal User
+      // 3. Fetch User Team Assignments (for Normal Users and Team Admins)
       let assignedIds = [];
-      if (profile.role === ROLES.NORMAL_USER && profile.id) {
+      if ((profile.role === ROLES.NORMAL_USER || profile.role === ROLES.TEAM_ADMIN) && profile.id) {
         try {
           const { data: assigns } = await supabase
             .from('user_team_assignments')
@@ -281,17 +282,38 @@ export default function App() {
         }
       }
 
-      // 4. Fetch Teams
-      let teamsQuery = supabase.from('team').select('*').order('id', { ascending: false });
+      // 4. Fetch Teams (strictly scoped by role / club / assignments)
+      let teamsData = null;
+      let teamError = null;
 
-      // If normal user with specific assignments, filter by assigned teams
-      if (profile.role === ROLES.NORMAL_USER && assignedIds.length > 0) {
-        teamsQuery = teamsQuery.in('id', assignedIds);
-      } else if (profile.role === ROLES.TEAM_ADMIN && profile.club_id) {
-        teamsQuery = teamsQuery.eq('club_id', profile.club_id);
+      if (profile.role === ROLES.NORMAL_USER) {
+        if (assignedIds.length > 0) {
+          const res = await supabase.from('team').select('*').in('id', assignedIds).order('id', { ascending: false });
+          teamsData = res.data;
+          teamError = res.error;
+        } else {
+          // Normal user with no assigned teams sees no teams (never fall through to all clubs)
+          teamsData = [];
+        }
+      } else if (profile.role === ROLES.TEAM_ADMIN) {
+        const teamMap = new Map();
+        if (profile.club_id) {
+          const clubRes = await supabase.from('team').select('*').eq('club_id', profile.club_id).order('id', { ascending: false });
+          if (clubRes.error) teamError = clubRes.error;
+          (clubRes.data || []).forEach((t) => teamMap.set(String(t.id), t));
+        }
+        if (assignedIds.length > 0) {
+          const assignRes = await supabase.from('team').select('*').in('id', assignedIds).order('id', { ascending: false });
+          if (assignRes.error && !teamError) teamError = assignRes.error;
+          (assignRes.data || []).forEach((t) => teamMap.set(String(t.id), t));
+        }
+        teamsData = Array.from(teamMap.values());
+      } else {
+        // Dev Admin: global access across all clubs/teams
+        const res = await supabase.from('team').select('*').order('id', { ascending: false });
+        teamsData = res.data;
+        teamError = res.error;
       }
-
-      const { data: teamsData, error: teamError } = await teamsQuery;
       if (teamError) console.error('Teams query error:', teamError);
 
       if (teamsData && teamsData.length > 0) {
@@ -309,18 +331,27 @@ export default function App() {
           return firstYear * 10000 + secondYear;
         };
 
+        const clubById = new Map(clubsList.map((c) => [String(c.id), c]));
+
         const enrichedTeams = teamsData
           .map((t) => {
             const settings = t.settings || {};
+            const clubObj = t.club_id ? clubById.get(String(t.club_id)) : clubsList[0];
+            const clubSettings = clubObj?.settings || null;
             const league = (t.league || settings.league || localStorage.getItem(`team_league_${t.id}`) || '').trim();
             const timeframe = (t.timeframe || settings.timeframe || localStorage.getItem(`team_timeframe_${t.id}`) || '').trim();
             const badge_url = (t.badge_url || settings.badge_url || localStorage.getItem(`team_badge_${t.id}`) || '').trim();
-            return {
+            const withClub = {
               ...t,
+              club_id: t.club_id || clubObj?.id || null,
+              club_settings: clubSettings,
               league,
               timeframe,
-              badge_url,
-              ...getTeamFeatures(t)
+              badge_url
+            };
+            return {
+              ...withClub,
+              ...getTeamFeatures(withClub)
             };
           })
           .sort((a, b) => {
@@ -771,15 +802,61 @@ export default function App() {
     );
   }
 
+  // Prompt first-time users who activated with a temporary password to set a personal password
+  if (session.user?.user_metadata?.must_change_password) {
+    return (
+      <ChangePasswordView
+        email={session.user.email}
+        onPasswordChanged={(updatedUser) => {
+          setSession((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  user: updatedUser || {
+                    ...prev.user,
+                    user_metadata: { ...prev.user?.user_metadata, must_change_password: false }
+                  }
+                }
+              : prev
+          );
+        }}
+        onSignOut={handleSignOut}
+      />
+    );
+  }
+
   // Initial Team Setup if no team exists yet
   if (!teamInfo) {
+    if (currentUserProfile?.role === ROLES.NORMAL_USER) {
+      return (
+        <div className="app-container" style={{ justifyContent: 'center', alignItems: 'center' }}>
+          <div className="card" style={{ padding: '2.5rem', textAlign: 'center', maxWidth: '440px' }}>
+            <Shield size={44} color="var(--color-primary)" style={{ margin: '0 auto 1rem auto' }} />
+            <h2 className="title-md">No Teams Assigned Yet</h2>
+            <p style={{ fontSize: '0.9rem', color: 'var(--color-text-muted)', margin: '0.75rem 0 1.5rem 0' }}>
+              Your account (<strong>{session.user.email}</strong>) is active, but no team has been assigned to you yet. Please contact your club administrator.
+            </p>
+            <button onClick={handleSignOut} className="btn btn-secondary flex-row gap-2" style={{ margin: '0 auto' }}>
+              <LogOut size={16} /> Sign Out
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    const assignedClub = currentUserProfile?.club_id
+      ? allClubs.find((c) => String(c.id) === String(currentUserProfile.club_id)) || null
+      : null;
+
     return (
       <TeamSetupView
         userId={session.user.id}
+        assignedClub={assignedClub}
         onTeamCreated={(newTeam) => {
           setAllTeams([newTeam, ...allTeams]);
           setTeamInfo(newTeam);
         }}
+        onSignOut={handleSignOut}
       />
     );
   }

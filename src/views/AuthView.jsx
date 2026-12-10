@@ -38,6 +38,9 @@ export default function AuthView() {
           const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
             email: emailClean,
             password: authPassword,
+            options: {
+              data: { must_change_password: true }
+            }
           });
 
           if (signUpError) {

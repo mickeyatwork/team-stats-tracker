@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import { supabase } from '../supabaseClient';
 
-export default function TeamSetupView({ userId, onTeamCreated }) {
-  const [clubName, setClubName] = useState('Tower Hill FC');
-  const [teamName, setTeamName] = useState('Tower Hill U10s');
-  const [seasonName, setSeasonName] = useState('2026/27');
-  const [leagueName, setLeagueName] = useState('Autumn League');
-  const [timeframe, setTimeframe] = useState('September 2026 – December 2026');
+export default function TeamSetupView({ userId, assignedClub = null, onTeamCreated, onSignOut }) {
+  const [clubName, setClubName] = useState(assignedClub?.name || '');
+  const [teamName, setTeamName] = useState('');
+  const [seasonName, setSeasonName] = useState('');
+  const [leagueName, setLeagueName] = useState('');
+  const [timeframe, setTimeframe] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState(null);
 
@@ -17,9 +17,9 @@ export default function TeamSetupView({ userId, onTeamCreated }) {
     setErrorMsg(null);
 
     try {
-      // 1. Ensure club exists
-      let clubId = null;
-      if (clubName.trim()) {
+      // 1. Use assigned club directly if provided, otherwise look up or create club
+      let clubId = assignedClub?.id || null;
+      if (!clubId && clubName.trim()) {
         try {
           const { data: existingClub } = await supabase
             .from('club')
@@ -32,7 +32,7 @@ export default function TeamSetupView({ userId, onTeamCreated }) {
           } else {
             const { data: newClub } = await supabase
               .from('club')
-              .insert([{ name: clubName.trim(), location: 'Witney' }])
+              .insert([{ name: clubName.trim() }])
               .select('id')
               .single();
             if (newClub) clubId = newClub.id;
@@ -115,9 +115,10 @@ export default function TeamSetupView({ userId, onTeamCreated }) {
               <input
                 type="text"
                 className="input"
-                placeholder="e.g. Tower Hill FC"
+                placeholder="e.g. Riverside FC"
                 value={clubName}
                 onChange={(e) => setClubName(e.target.value)}
+                disabled={Boolean(assignedClub?.name)}
                 required
               />
             </div>
@@ -126,7 +127,7 @@ export default function TeamSetupView({ userId, onTeamCreated }) {
               <input
                 type="text"
                 className="input"
-                placeholder="e.g. Tower Hill U9s"
+                placeholder="e.g. Riverside U10s"
                 value={teamName}
                 onChange={(e) => setTeamName(e.target.value)}
                 required
@@ -176,6 +177,19 @@ export default function TeamSetupView({ userId, onTeamCreated }) {
               {isSubmitting ? 'Saving Profile...' : 'Save Profile & Get Started'}
             </button>
           </form>
+
+          {onSignOut && (
+            <div style={{ textAlign: 'center', marginTop: '1.25rem', paddingTop: '1rem', borderTop: '1px solid var(--color-border-light)' }}>
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="btn btn-secondary"
+                style={{ width: 'auto', fontSize: '0.8rem', padding: '0.4rem 0.85rem' }}
+              >
+                Sign Out
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

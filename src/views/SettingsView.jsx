@@ -42,7 +42,10 @@ import { getDCSortMode, saveDCSortMode, subscribeToUserPreferences } from '../ut
 import {
   FEATURE_KEYS,
   isFeatureEnabled,
+  isClubFeatureEnabled,
   setFeatureFlag,
+  setClubFeatureFlag,
+  getTeamFeatures,
   DEFAULT_PERFORMANCE_WEIGHTS,
   DEFAULT_MIN_FINISHER_ATTEMPTS,
   DEFAULT_DC_HISTORY_MATCHES,
@@ -113,6 +116,12 @@ export default function SettingsView({
   const [defaultVariant, setDefaultVariant] = useState(getDefaultMatchVariant);
   const [defaultDCSortMode, setDefaultDCSortMode] = useState(getDCSortMode);
   const [teamStatus, setTeamStatus] = useState({ loading: false, success: null, error: null });
+  const [featureStatus, setFeatureStatus] = useState({ loading: false, success: null, error: null });
+  const [selectedFeatureClubId, setSelectedFeatureClubId] = useState(() => {
+    if (teamInfo?.club_id) return String(teamInfo.club_id);
+    if (allClubs.length > 0) return String(allClubs[0].id);
+    return '';
+  });
 
   // Team Badge / Logo State
   const [badgeUrlInput, setBadgeUrlInput] = useState(teamInfo?.badge_url || teamInfo?.settings?.badge_url || '');
@@ -245,6 +254,125 @@ export default function SettingsView({
       setDefaultDCSortMode(getDCSortMode());
     });
   }, []);
+
+  useEffect(() => {
+    if (teamInfo?.club_id && !selectedFeatureClubId) {
+      setSelectedFeatureClubId(String(teamInfo.club_id));
+    } else if (!selectedFeatureClubId && allClubs.length > 0) {
+      setSelectedFeatureClubId(String(allClubs[0].id));
+    }
+  }, [teamInfo?.club_id, allClubs, selectedFeatureClubId]);
+
+  // Sync feature switch inputs whenever the selected target club changes
+  useEffect(() => {
+    const targetClub = allClubs.find((c) => String(c.id) === String(selectedFeatureClubId)) || null;
+    const fallbackTeam =
+      allTeams.find((t) => String(t.club_id) === String(selectedFeatureClubId)) ||
+      (teamInfo && String(teamInfo.club_id) === String(selectedFeatureClubId) ? teamInfo : null);
+    if (!targetClub && !fallbackTeam) return;
+
+    setMatchDynamicsInput(isClubFeatureEnabled(targetClub, FEATURE_KEYS.MATCH_DYNAMICS, fallbackTeam));
+    setEfficiencyRatingInput(isClubFeatureEnabled(targetClub, FEATURE_KEYS.EFFICIENCY_RATING, fallbackTeam));
+    setAttemptsInput(isClubFeatureEnabled(targetClub, FEATURE_KEYS.ATTEMPTS, fallbackTeam));
+    setShotPitchMapInput(isClubFeatureEnabled(targetClub, FEATURE_KEYS.SHOT_PITCH_MAP, fallbackTeam));
+    setDefensiveContributionsInput(isClubFeatureEnabled(targetClub, FEATURE_KEYS.DEFENSIVE_CONTRIBUTIONS, fallbackTeam));
+    setPerformancePointsInput(isClubFeatureEnabled(targetClub, FEATURE_KEYS.PERFORMANCE_POINTS, fallbackTeam));
+    setPlayerOfTheMatchInput(isClubFeatureEnabled(targetClub, FEATURE_KEYS.PLAYER_OF_THE_MATCH, fallbackTeam));
+    setCaptainInput(isClubFeatureEnabled(targetClub, FEATURE_KEYS.CAPTAIN, fallbackTeam));
+    setGoalDetailsInput(isClubFeatureEnabled(targetClub, FEATURE_KEYS.GOAL_DETAILS, fallbackTeam));
+    setConcededGoalDetailsInput(isClubFeatureEnabled(targetClub, FEATURE_KEYS.CONCEDED_GOAL_DETAILS, fallbackTeam));
+    setSaveDetailsInput(isClubFeatureEnabled(targetClub, FEATURE_KEYS.SAVE_DETAILS, fallbackTeam));
+    setDcDetailsInput(isClubFeatureEnabled(targetClub, FEATURE_KEYS.DC_DETAILS, fallbackTeam));
+    setDcHighlightsInput(isClubFeatureEnabled(targetClub, FEATURE_KEYS.DC_HIGHLIGHTS, fallbackTeam));
+    if (targetClub?.settings?.performance_weights) {
+      setPerformanceWeightsInput({ ...DEFAULT_PERFORMANCE_WEIGHTS, ...targetClub.settings.performance_weights });
+    } else if (fallbackTeam) {
+      setPerformanceWeightsInput(getPerformanceWeights(fallbackTeam));
+    }
+    setFeatureStatus({ loading: false, success: null, error: null });
+  }, [selectedFeatureClubId, allClubs, allTeams, teamInfo]);
+
+  const handleSaveClubFeatureSwitches = async (e) => {
+    e.preventDefault();
+    const targetClub = allClubs.find((c) => String(c.id) === String(selectedFeatureClubId)) || activeClub;
+    if (!targetClub) {
+      setFeatureStatus({ loading: false, success: null, error: 'Please select a club first.' });
+      return;
+    }
+
+    setFeatureStatus({ loading: true, success: null, error: null });
+    try {
+      const flagValues = {
+        [FEATURE_KEYS.MATCH_DYNAMICS]: matchDynamicsInput,
+        [FEATURE_KEYS.EFFICIENCY_RATING]: efficiencyRatingInput,
+        [FEATURE_KEYS.ATTEMPTS]: attemptsInput,
+        [FEATURE_KEYS.SHOT_PITCH_MAP]: shotPitchMapInput,
+        [FEATURE_KEYS.DEFENSIVE_CONTRIBUTIONS]: defensiveContributionsInput,
+        [FEATURE_KEYS.PERFORMANCE_POINTS]: performancePointsInput,
+        [FEATURE_KEYS.PLAYER_OF_THE_MATCH]: playerOfTheMatchInput,
+        [FEATURE_KEYS.CAPTAIN]: captainInput,
+        [FEATURE_KEYS.GOAL_DETAILS]: goalDetailsInput,
+        [FEATURE_KEYS.CONCEDED_GOAL_DETAILS]: concededGoalDetailsInput,
+        [FEATURE_KEYS.SAVE_DETAILS]: saveDetailsInput,
+        [FEATURE_KEYS.DC_DETAILS]: dcDetailsInput,
+        [FEATURE_KEYS.DC_HIGHLIGHTS]: dcHighlightsInput
+      };
+
+      const nextClubSettings = {
+        ...targetClub.settings,
+        ...flagValues,
+        performance_weights: performanceWeightsInput
+      };
+
+      // Persist to club.settings (graceful fallback if column not migrated yet)
+      if (targetClub.id && targetClub.id !== 'default') {
+        let { error } = await supabase
+          .from('club')
+          .update({ settings: nextClubSettings })
+          .eq('id', targetClub.id);
+
+        if (error && (error.code === '42P01' || error.message?.includes('relation'))) {
+          const retry = await supabase.from('clubs').update({ settings: nextClubSettings }).eq('id', targetClub.id);
+          error = retry.error;
+        }
+        if (error && !(error.message?.includes('column') || error.code === '42703' || error.code === 'PGRST204')) {
+          throw error;
+        }
+      }
+
+      // Persist to club-scoped localStorage
+      Object.entries(flagValues).forEach(([key, val]) => {
+        setClubFeatureFlag(targetClub.id, key, val);
+      });
+
+      // Update clubs state
+      const updatedClub = { ...targetClub, settings: nextClubSettings };
+      if (setAllClubs) {
+        setAllClubs((prev) => (prev || []).map((c) => (String(c.id) === String(targetClub.id) ? updatedClub : c)));
+      }
+
+      // Propagate club_settings to all teams belonging to this club in state
+      const applyToTeam = (t) => {
+        if (String(t.club_id) !== String(targetClub.id)) return t;
+        const nextTeam = { ...t, club_settings: nextClubSettings };
+        return { ...nextTeam, ...getTeamFeatures(nextTeam) };
+      };
+      if (setAllTeams) {
+        setAllTeams((prev) => (prev || []).map(applyToTeam));
+      }
+      if (teamInfo && String(teamInfo.club_id) === String(targetClub.id)) {
+        setTeamInfo(applyToTeam(teamInfo));
+      }
+
+      setFeatureStatus({
+        loading: false,
+        success: `Saved feature switches for ${targetClub.name}!`,
+        error: null
+      });
+    } catch (err) {
+      setFeatureStatus({ loading: false, success: null, error: err.message || 'Failed to save club feature switches.' });
+    }
+  };
 
   // Detected match timeframe for active team
   const detectedActiveTimeframe = useMemo(() => {
@@ -1779,13 +1907,31 @@ export default function SettingsView({
         {showDevFeatures && settingsTab === 'features' && (
           <div className="card">
             <h2 className="title-md flex-row gap-2 mb-2">
-              <ToggleLeft size={18} color="var(--color-primary)" /> Dev Admin: Analytics &amp; Feature Switches
+              <ToggleLeft size={18} color="var(--color-primary)" /> Club Feature Switches
             </h2>
-            <p style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)', marginBottom: '1.25rem' }}>
-              These switches are globally controlled by Dev Admin and configure advanced analytical modules per team profile.
+            <p style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)', marginBottom: '1rem' }}>
+              Configure analytics and tracking modules per club. Every team and season under the selected club inherits these switches.
             </p>
 
-            <form onSubmit={handleUpdateTeamDetails}>
+            {/* Target Club Selector */}
+            {allClubs.length > 0 && (
+              <div className="input-group" style={{ marginBottom: '1.15rem' }}>
+                <label className="label">Club to Configure</label>
+                <select
+                  className="input select"
+                  value={selectedFeatureClubId}
+                  onChange={(e) => setSelectedFeatureClubId(e.target.value)}
+                >
+                  {allClubs.map((c) => (
+                    <option key={c.id} value={String(c.id)}>
+                      {c.name}{c.location ? ` (${c.location})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <form onSubmit={handleSaveClubFeatureSwitches}>
               {/* Match Dynamics & Milestones Switch */}
               <div
                 style={{
@@ -2522,11 +2668,13 @@ export default function SettingsView({
                 </div>
               )}
 
-              {teamStatus.error && <div className="alert alert-danger">{teamStatus.error}</div>}
-              {teamStatus.success && <div className="alert alert-success">{teamStatus.success}</div>}
+              {featureStatus.error && <div className="alert alert-danger">{featureStatus.error}</div>}
+              {featureStatus.success && <div className="alert alert-success">{featureStatus.success}</div>}
 
-              <button type="submit" disabled={teamStatus.loading} className="btn btn-primary mt-2">
-                {teamStatus.loading ? 'Updating...' : 'Save Feature Switches'}
+              <button type="submit" disabled={featureStatus.loading} className="btn btn-primary mt-2">
+                {featureStatus.loading
+                  ? 'Saving...'
+                  : `Save Switches for ${allClubs.find((c) => String(c.id) === String(selectedFeatureClubId))?.name || 'Club'}`}
               </button>
             </form>
           </div>
