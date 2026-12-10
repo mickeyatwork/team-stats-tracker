@@ -217,3 +217,51 @@ export const summarizeGoalDetails = (teamGoalEvents = [], squad = []) => {
     highlightReelLeaders
   };
 };
+
+/**
+ * Aggregates Conceded Goal Build-Up / Origin across opponent goal_events (scorer_id === 'OPPONENT').
+ * @param {Array} opponentGoalEvents
+ */
+export const summarizeConcededGoals = (opponentGoalEvents = []) => {
+  const sourceCountMap = {};
+  let totalTagged = 0;
+  let taggedSourceCount = 0;
+  let openPlayCount = 0;
+  let setPieceCount = 0;
+
+  opponentGoalEvents.forEach((evt) => {
+    if (!evt || evt.scorer_id !== 'OPPONENT') return;
+    if (evt.goal_source || (evt.goal_note && evt.goal_note.trim())) {
+      totalTagged++;
+    }
+    const sourceMeta = getGoalSourceMeta(evt.goal_source);
+    if (sourceMeta) {
+      taggedSourceCount++;
+      sourceCountMap[sourceMeta.key] = (sourceCountMap[sourceMeta.key] || 0) + 1;
+      if (sourceMeta.category === 'set_piece') setPieceCount++;
+      else openPlayCount++;
+    }
+  });
+
+  const sourceCounts = GOAL_SOURCES
+    .map((meta) => {
+      const count = sourceCountMap[meta.key] || 0;
+      const percent = taggedSourceCount > 0 ? Math.round((count / taggedSourceCount) * 100) : 0;
+      return { ...meta, count, percent };
+    })
+    .filter((item) => item.count > 0)
+    .sort((a, b) => b.count - a.count);
+
+  const openPlayPercent = taggedSourceCount > 0 ? Math.round((openPlayCount / taggedSourceCount) * 100) : 0;
+  const setPiecePercent = taggedSourceCount > 0 ? 100 - openPlayPercent : 0;
+
+  return {
+    totalTagged,
+    taggedSourceCount,
+    openPlayCount,
+    setPieceCount,
+    openPlayPercent,
+    setPiecePercent,
+    sourceCounts
+  };
+};

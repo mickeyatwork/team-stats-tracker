@@ -3,7 +3,10 @@ import { Plus, Target, Award, Shield, CheckCircle, EyeOff, Edit2, Check, X, User
 import TopNav from '../components/TopNav';
 import PitchShotMap from '../components/PitchShotMap';
 import GoalDetailsModal, { GoalDetailsFields, GoalDetailBadges } from '../components/GoalDetailsModal';
+import SaveDetailsModal from '../components/SaveDetailsModal';
+import DCDetailsModal, { DCDetailBadges } from '../components/DCDetailsModal';
 import { hasAnyGoalDetails } from '../utils/goalDetails';
+import { hasAnyDCDetails } from '../utils/dcDetails';
 import { supabase } from '../supabaseClient';
 import {
   buildTimelineDisplayItems,
@@ -58,6 +61,10 @@ export default function MatchTrackerView({
   allGoalEvents,
   setAllGoalEvents,
   setAllAttemptEvents,
+  allSaveEvents = [],
+  setAllSaveEvents,
+  allDCEvents = [],
+  setAllDCEvents,
   returnToTournament,
   setReturnToTournament,
   setActiveTournamentName
@@ -71,6 +78,12 @@ export default function MatchTrackerView({
   const [pendingGoalLocation, setPendingGoalLocation] = useState(null);
   const [pendingGoalDetails, setPendingGoalDetails] = useState(null); // { scorerId, assisterId, shotLoc }
   const [editingGoalDetailsEvent, setEditingGoalDetailsEvent] = useState(null);
+  const [pendingConcededGoalEvent, setPendingConcededGoalEvent] = useState(null);
+  const [pendingSaveEvent, setPendingSaveEvent] = useState(null);
+  const [pendingDCEvent, setPendingDCEvent] = useState(null);
+  const [editingDCEvent, setEditingDCEvent] = useState(null);
+  const [dcEditMode, setDcEditMode] = useState(false);
+  const [dcDetailsLiveEnabled, setDcDetailsLiveEnabled] = useState(true);
   const [playerToRemove, setPlayerToRemove] = useState(null); // { id, name }
   const [viewMode, setViewMode] = useState(() => {
     return localStorage.getItem('matchTrackerViewMode') || 'table';
@@ -153,6 +166,10 @@ export default function MatchTrackerView({
   const showPotm = isFeatureEnabled(teamInfo, FEATURE_KEYS.PLAYER_OF_THE_MATCH);
   const showCaptain = isFeatureEnabled(teamInfo, FEATURE_KEYS.CAPTAIN);
   const showGoalDetails = isFeatureEnabled(teamInfo, FEATURE_KEYS.GOAL_DETAILS);
+  const showConcededGoalDetails = isFeatureEnabled(teamInfo, FEATURE_KEYS.CONCEDED_GOAL_DETAILS);
+  const showSaveDetails = isFeatureEnabled(teamInfo, FEATURE_KEYS.SAVE_DETAILS);
+  const showDCDetails = showDC && isFeatureEnabled(teamInfo, FEATURE_KEYS.DC_DETAILS);
+  const showDCHighlights = showDCDetails && isFeatureEnabled(teamInfo, FEATURE_KEYS.DC_HIGHLIGHTS);
 
   useEffect(() => {
     setColumnOrder(getTrackerColumnOrder(teamInfo));
@@ -191,6 +208,14 @@ export default function MatchTrackerView({
     return getLocalTimelineEvents(activeMatch.id);
   });
   const [_attemptEvents, setAttemptEvents] = useState([]);
+  const [saveEvents, setSaveEvents] = useState(() => {
+    if (!activeMatch?.id || !Array.isArray(allSaveEvents)) return [];
+    return allSaveEvents.filter((e) => String(e.match_id) === String(activeMatch.id));
+  });
+  const [dcEvents, setDCEvents] = useState(() => {
+    if (!activeMatch?.id || !Array.isArray(allDCEvents)) return [];
+    return allDCEvents.filter((e) => String(e.match_id) === String(activeMatch.id));
+  });
   const [loadingEvents, setLoadingEvents] = useState(true);
   const [showTimeline, setShowTimeline] = useState(true);
   const [assigningGoalEvent, setAssigningGoalEvent] = useState(null);
@@ -252,12 +277,36 @@ export default function MatchTrackerView({
     }
   };
 
+  const fetchSaveAndDCEvents = async () => {
+    try {
+      const { data: sData, error: sErr } = await supabase
+        .from('save_events')
+        .select('*')
+        .eq('match_id', activeMatch.id)
+        .order('created_at', { ascending: true });
+      if (!sErr && sData) setSaveEvents(sData);
+    } catch {
+      // save_events table may not exist yet
+    }
+    try {
+      const { data: dData, error: dErr } = await supabase
+        .from('dc_events')
+        .select('*')
+        .eq('match_id', activeMatch.id)
+        .order('created_at', { ascending: true });
+      if (!dErr && dData) setDCEvents(dData);
+    } catch {
+      // dc_events table may not exist yet
+    }
+  };
+
   useEffect(() => {
     if (activeMatch?.id) {
       fetchGoalEvents();
       if (showAttempts) {
         fetchAttemptEvents();
       }
+      fetchSaveAndDCEvents();
     }
   }, [activeMatch?.id, showAttempts]);
 
@@ -322,6 +371,9 @@ export default function MatchTrackerView({
         return next;
       });
       if (setAllGoalEvents) setAllGoalEvents((prev) => [...(prev || []), savedEvt]);
+      if (!isTeam && showConcededGoalDetails) {
+        setPendingConcededGoalEvent(savedEvt);
+      }
     } else if (delta < 0) {
       // Decrementing from the scoreboard: remove latest goal of this team
       const isTeam = team === 'team_goals';
@@ -393,7 +445,7 @@ export default function MatchTrackerView({
     }
   }, 1000);
 
-  const updateMatchStat = (matchId, playerId, stat, delta) => {
+  const updateMatchStat = async (matchId, playerId, stat, delta) => {
     const m = matches.find((x) => x.id === matchId);
     if (!m) return;
     const currentStat = m.stats[playerId]?.[stat] || 0;
@@ -424,6 +476,84 @@ export default function MatchTrackerView({
     const isCap = m.stats[playerId]?.is_captain || false;
     const isPotm = m.stats[playerId]?.is_potm || false;
     savePlayerStatToDb(matchId, playerId, g, a, s, isGk, att, dc, isCap, isPotm);
+
+    // Log or remove save_events when Save Details is enabled
+    if (stat === 'saves') {
+      if (delta > 0 && showSaveDetails) {
+        const payload = {
+          match_id: matchId,
+          player_id: playerId,
+          period: matchPeriod,
+          created_at: new Date().toISOString()
+        };
+        let resolvedSaveEvt = { ...payload, id: `local-save-${matchId}-${Date.now()}` };
+        if (!isOfflineId(matchId) && (typeof navigator === 'undefined' || navigator.onLine)) {
+          try {
+            const { data: newSaveEvt, error: saveErr } = await supabase.from('save_events').insert([payload]).select().single();
+            if (!saveErr && newSaveEvt) resolvedSaveEvt = newSaveEvt;
+          } catch {
+            // save_events table may not exist yet
+          }
+        }
+        setSaveEvents((prev) => [...prev, resolvedSaveEvt]);
+        if (setAllSaveEvents) setAllSaveEvents((prev) => [...(prev || []), resolvedSaveEvt]);
+        setPendingSaveEvent(resolvedSaveEvt);
+      } else if (delta < 0) {
+        const matchingSaves = saveEvents.filter((e) => String(e.player_id) === String(playerId));
+        const latestSave = matchingSaves[matchingSaves.length - 1];
+        if (latestSave) {
+          setSaveEvents((prev) => prev.filter((e) => e.id !== latestSave.id));
+          if (setAllSaveEvents) setAllSaveEvents((prev) => (prev || []).filter((e) => e.id !== latestSave.id));
+          if (!String(latestSave.id).startsWith('local-') && !isOfflineId(matchId)) {
+            try {
+              await supabase.from('save_events').delete().eq('id', latestSave.id);
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }
+    }
+
+    // Log or remove dc_events when DC Details is enabled
+    if (stat === 'defensive_contributions') {
+      if (delta > 0 && showDCDetails) {
+        const payload = {
+          match_id: matchId,
+          player_id: playerId,
+          period: matchPeriod,
+          created_at: new Date().toISOString()
+        };
+        let resolvedDCEvt = { ...payload, id: `local-dc-${matchId}-${Date.now()}` };
+        if (!isOfflineId(matchId) && (typeof navigator === 'undefined' || navigator.onLine)) {
+          try {
+            const { data: newDCEvt, error: dcErr } = await supabase.from('dc_events').insert([payload]).select().single();
+            if (!dcErr && newDCEvt) resolvedDCEvt = newDCEvt;
+          } catch {
+            // dc_events table may not exist yet
+          }
+        }
+        setDCEvents((prev) => [...prev, resolvedDCEvt]);
+        if (setAllDCEvents) setAllDCEvents((prev) => [...(prev || []), resolvedDCEvt]);
+        if (dcDetailsLiveEnabled) {
+          setPendingDCEvent(resolvedDCEvt);
+        }
+      } else if (delta < 0) {
+        const matchingDCs = dcEvents.filter((e) => String(e.player_id) === String(playerId));
+        const latestDC = matchingDCs[matchingDCs.length - 1];
+        if (latestDC) {
+          setDCEvents((prev) => prev.filter((e) => e.id !== latestDC.id));
+          if (setAllDCEvents) setAllDCEvents((prev) => (prev || []).filter((e) => e.id !== latestDC.id));
+          if (!String(latestDC.id).startsWith('local-') && !isOfflineId(matchId)) {
+            try {
+              await supabase.from('dc_events').delete().eq('id', latestDC.id);
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }
+    }
   };
 
   const toggleGoalkeeper = (matchId, playerId) => {
@@ -1249,6 +1379,83 @@ export default function MatchTrackerView({
       }
     }
     setEditingGoalDetailsEvent(null);
+  };
+
+  const handleUpdateSaveDetails = async (eventId, details) => {
+    const cleanDetails = {
+      save_type: details.save_type || null,
+      shot_situation: details.shot_situation || null
+    };
+    setSaveEvents((prev) => prev.map((e) => (e.id === eventId ? { ...e, ...cleanDetails } : e)));
+    if (setAllSaveEvents) {
+      setAllSaveEvents((prev) => (prev || []).map((e) => (e.id === eventId ? { ...e, ...cleanDetails } : e)));
+    }
+    if (eventId && !String(eventId).startsWith('local-') && !isOfflineId(activeMatch.id)) {
+      try {
+        await supabase.from('save_events').update(cleanDetails).eq('id', eventId);
+      } catch (err) {
+        console.warn('Could not update save details:', err);
+      }
+    }
+    setPendingSaveEvent(null);
+  };
+
+  const handleUpdateDCDetails = async (eventId, details) => {
+    const cleanDetails = {
+      dc_type: details.dc_type || null,
+      dc_highlight: details.dc_highlight || null
+    };
+    setDCEvents((prev) => prev.map((e) => (e.id === eventId ? { ...e, ...cleanDetails } : e)));
+    if (setAllDCEvents) {
+      setAllDCEvents((prev) => (prev || []).map((e) => (e.id === eventId ? { ...e, ...cleanDetails } : e)));
+    }
+    if (eventId && !String(eventId).startsWith('local-') && !isOfflineId(activeMatch.id)) {
+      try {
+        await supabase.from('dc_events').update(cleanDetails).eq('id', eventId);
+      } catch (err) {
+        console.warn('Could not update DC details:', err);
+      }
+    }
+    setPendingDCEvent(null);
+    setEditingDCEvent(null);
+  };
+
+  const handleDeleteDCEvent = async (dcEvt) => {
+    if (!dcEvt) return;
+    setDCEvents((prev) => prev.filter((e) => e.id !== dcEvt.id));
+    if (setAllDCEvents) {
+      setAllDCEvents((prev) => (prev || []).filter((e) => e.id !== dcEvt.id));
+    }
+    if (!String(dcEvt.id).startsWith('local-') && !isOfflineId(activeMatch.id)) {
+      try {
+        await supabase.from('dc_events').delete().eq('id', dcEvt.id);
+      } catch {
+        // ignore
+      }
+    }
+    // Decrement player's DC counter directly without triggering another dc_events deletion
+    const m = matches.find((x) => x.id === activeMatch.id);
+    if (m && dcEvt.player_id && m.stats[dcEvt.player_id]) {
+      const st = m.stats[dcEvt.player_id];
+      const nextDc = Math.max(0, (st.defensive_contributions || 0) - 1);
+      setMatches((prev) =>
+        prev.map((match) =>
+          match.id !== activeMatch.id
+            ? match
+            : {
+                ...match,
+                stats: {
+                  ...match.stats,
+                  [dcEvt.player_id]: { ...st, defensive_contributions: nextDc }
+                }
+              }
+        )
+      );
+      await upsertPlayerStatImmediate(activeMatch.id, dcEvt.player_id, {
+        ...st,
+        defensive_contributions: nextDc
+      });
+    }
   };
 
   const processGoalDecrement = async (playerId) => {
@@ -2858,12 +3065,12 @@ export default function MatchTrackerView({
                             )}
                           </div>
                         )}
-                        {!goal.isOpponent && <GoalDetailBadges event={goal} />}
+                        <GoalDetailBadges event={goal} />
                       </div>
 
                       {activeMatch?.status !== 'finished' && (
                         <div className="timeline-actions">
-                          {showGoalDetails && !goal.isOpponent && (
+                          {((!goal.isOpponent && showGoalDetails) || (goal.isOpponent && showConcededGoalDetails)) && (
                             <button
                               type="button"
                               onClick={() => setEditingGoalDetailsEvent(goal)}
@@ -3919,7 +4126,8 @@ export default function MatchTrackerView({
         <GoalDetailsModal
           isOpen={Boolean(editingGoalDetailsEvent)}
           mode="edit"
-          title="Edit Goal Details"
+          variant={editingGoalDetailsEvent?.isOpponent ? 'conceded' : 'team'}
+          title={editingGoalDetailsEvent?.isOpponent ? 'Edit Conceded Goal Details' : 'Edit Goal Details'}
           subtitle={
             editingGoalDetailsEvent
               ? `Goal #${editingGoalDetailsEvent.orderNumber} — ${editingGoalDetailsEvent.scorerName}`
@@ -3935,6 +4143,73 @@ export default function MatchTrackerView({
             }
           }}
           onClose={() => setEditingGoalDetailsEvent(null)}
+        />
+
+        {/* Conceded Goal Details Capture Modal */}
+        <GoalDetailsModal
+          isOpen={Boolean(pendingConcededGoalEvent)}
+          mode="capture"
+          variant="conceded"
+          title="How Was It Conceded?"
+          subtitle={activeMatch?.opponent ? `${activeMatch.opponent} Goal` : 'Opponent Goal'}
+          onSave={(details) => {
+            const evt = pendingConcededGoalEvent;
+            setPendingConcededGoalEvent(null);
+            if (evt) handleUpdateGoalDetails(evt.id, details);
+          }}
+          onSkip={() => setPendingConcededGoalEvent(null)}
+        />
+
+        {/* Save Details Capture Modal */}
+        <SaveDetailsModal
+          isOpen={Boolean(pendingSaveEvent)}
+          mode="capture"
+          title="Save Details"
+          subtitle={
+            pendingSaveEvent
+              ? playersInMatch.find((p) => String(p.id) === String(pendingSaveEvent.player_id))?.name || 'Goalkeeper'
+              : ''
+          }
+          onSave={(details) => {
+            if (pendingSaveEvent) handleUpdateSaveDetails(pendingSaveEvent.id, details);
+          }}
+          onSkip={() => setPendingSaveEvent(null)}
+        />
+
+        {/* DC Details Capture Modal */}
+        <DCDetailsModal
+          isOpen={Boolean(pendingDCEvent)}
+          mode="capture"
+          showHighlights={showDCHighlights}
+          title="Defensive Action"
+          subtitle={
+            pendingDCEvent
+              ? playersInMatch.find((p) => String(p.id) === String(pendingDCEvent.player_id))?.name || 'Player'
+              : ''
+          }
+          onSave={(details) => {
+            if (pendingDCEvent) handleUpdateDCDetails(pendingDCEvent.id, details);
+          }}
+          onSkip={() => setPendingDCEvent(null)}
+        />
+
+        {/* DC Details Edit Modal */}
+        <DCDetailsModal
+          isOpen={Boolean(editingDCEvent)}
+          mode="edit"
+          showHighlights={showDCHighlights}
+          title="Edit Defensive Action"
+          subtitle={
+            editingDCEvent
+              ? playersInMatch.find((p) => String(p.id) === String(editingDCEvent.player_id))?.name || 'Player'
+              : ''
+          }
+          initialDCType={editingDCEvent?.dc_type}
+          initialDCHighlight={editingDCEvent?.dc_highlight}
+          onSave={(details) => {
+            if (editingDCEvent) handleUpdateDCDetails(editingDCEvent.id, details);
+          }}
+          onClose={() => setEditingDCEvent(null)}
         />
 
         {/* Assign Unassigned Goal Modal */}
@@ -4682,22 +4957,98 @@ export default function MatchTrackerView({
                   {/* 2. Defensive Contributions Section */}
                   {showDC && (
                     <section className="unified-section">
-                      <div className="unified-section-header">
+                      <div className="unified-section-header" style={{ flexWrap: 'wrap', gap: '0.4rem' }}>
                         <div className="unified-section-title">
                           <ShieldCheck size={16} style={{ color: '#0891b2' }} />
                           <span>Defensive Contributions</span>
                           <span className="unified-section-badge dc">{totalDC}</span>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => setDcPinEditMode((v) => !v)}
-                          className={`btn-icon dc-pin-mode-btn ${dcPinEditMode ? 'active' : ''}`}
-                          title={dcPinEditMode ? 'Finish editing pinned players' : 'Edit pinned players'}
-                          aria-pressed={dcPinEditMode}
-                        >
-                          <Pin size={16} />
-                        </button>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                          {showDCDetails && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => setDcDetailsLiveEnabled((v) => !v)}
+                                className={`dc-details-live-toggle ${dcDetailsLiveEnabled ? 'active' : ''}`}
+                                title={dcDetailsLiveEnabled ? 'DC Details prompt is ON — tap to switch to instant 1-tap DC' : 'DC Details prompt is OFF — tap to re-enable'}
+                                aria-pressed={dcDetailsLiveEnabled}
+                              >
+                                <span className="dc-details-live-dot" />
+                                Details {dcDetailsLiveEnabled ? 'On' : 'Off'}
+                              </button>
+                              {dcEvents.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setDcEditMode((v) => !v)}
+                                  className={`unified-gk-change-btn ${dcEditMode ? 'is-edit-active' : ''}`}
+                                >
+                                  {dcEditMode ? 'Done' : 'Edit DCs'}
+                                </button>
+                              )}
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDcEditMode(false);
+                              setDcPinEditMode((v) => !v);
+                            }}
+                            className={`btn-icon dc-pin-mode-btn ${dcPinEditMode ? 'active' : ''}`}
+                            title={dcPinEditMode ? 'Finish editing pinned players' : 'Edit pinned players'}
+                            aria-pressed={dcPinEditMode}
+                          >
+                            <Pin size={16} />
+                          </button>
+                        </div>
                       </div>
+
+                      {dcEditMode && showDCDetails ? (
+                        <div className="dc-edit-list">
+                          {dcEvents.length === 0 ? (
+                            <div className="unified-gk-empty" style={{ textAlign: 'center', padding: '0.65rem' }}>
+                              No defensive actions logged yet.
+                            </div>
+                          ) : (
+                            [...dcEvents].reverse().map((evt, idx) => {
+                              const playerObj = playersInMatch.find((p) => String(p.id) === String(evt.player_id));
+                              return (
+                                <div key={evt.id || idx} className="dc-edit-row">
+                                  <div className="dc-edit-row-info">
+                                    <span className="dc-edit-row-name">
+                                      {playerObj ? playerObj.name : 'Unknown Player'}
+                                    </span>
+                                    {hasAnyDCDetails(evt) ? (
+                                      <DCDetailBadges event={evt} />
+                                    ) : (
+                                      <span style={{ fontSize: '0.7rem', color: 'var(--color-text-muted)', fontStyle: 'italic' }}>
+                                        Untagged
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
+                                    <button
+                                      type="button"
+                                      className="unified-gk-change-btn"
+                                      onClick={() => setEditingDCEvent(evt)}
+                                    >
+                                      <Tag size={11} /> Edit
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn-timeline-del"
+                                      onClick={() => handleDeleteDCEvent(evt)}
+                                      title="Remove DC event"
+                                    >
+                                      <Trash2 size={13} />
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      ) : (
+                        <>
 
                       <div className="dc-sort-toggle" role="group" aria-label="Player order">
                         {[
@@ -4744,6 +5095,8 @@ export default function MatchTrackerView({
                             </>
                           )}
                           <div className="dc-tap-grid">{dcOtherPlayers.map(renderDCTile)}</div>
+                        </>
+                      )}
                         </>
                       )}
                     </section>

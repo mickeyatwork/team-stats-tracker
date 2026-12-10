@@ -3,7 +3,9 @@ import { Target, Award, Shield, Trophy, Activity, Flame, ArrowUpDown, ChevronUp,
 import TopNav from '../components/TopNav';
 import PitchShotMap from '../components/PitchShotMap';
 import { calculateShotXG, classifyShotZone, hasShotCoordinates, isInsideBox, summarizeShots, ZONE_LABELS } from '../utils/shotAnalytics';
-import { summarizeGoalDetails } from '../utils/goalDetails';
+import { summarizeGoalDetails, summarizeConcededGoals } from '../utils/goalDetails';
+import { summarizeSaveDetails } from '../utils/saveDetails';
+import { summarizeDCDetails } from '../utils/dcDetails';
 import {
   FEATURE_KEYS,
   isFeatureEnabled,
@@ -23,10 +25,14 @@ export default function StatsView({
   setCurrentView,
   goalEvents = [],
   attemptEvents = [],
+  saveEvents = [],
+  dcEvents = [],
   allSeasonsMatches = [],
   allSeasonsSquad = [],
   allSeasonsGoalEvents = [],
-  allSeasonsAttemptEvents = []
+  allSeasonsAttemptEvents = [],
+  allSeasonsSaveEvents = [],
+  allSeasonsDCEvents = []
 }) {
   // Feature switches (Admin configurable per team)
   const showMatchDynamics = isFeatureEnabled(teamInfo, FEATURE_KEYS.MATCH_DYNAMICS);
@@ -44,13 +50,22 @@ export default function StatsView({
 
   // Unify squad, matches, and goalEvents when viewing All Time (All Seasons)
   // so players carried over across multiple season IDs aggregate into a single record
-  const { activePoolMatches, activePoolSquad, activePoolGoalEvents, activePoolAttemptEvents } = useMemo(() => {
+  const {
+    activePoolMatches,
+    activePoolSquad,
+    activePoolGoalEvents,
+    activePoolAttemptEvents,
+    activePoolSaveEvents,
+    activePoolDCEvents
+  } = useMemo(() => {
     if (seasonScope !== 'ALL_TIME') {
       return {
         activePoolMatches: matches.filter((m) => m.status !== 'scheduled'),
         activePoolSquad: squad,
         activePoolGoalEvents: goalEvents,
-        activePoolAttemptEvents: attemptEvents
+        activePoolAttemptEvents: attemptEvents,
+        activePoolSaveEvents: saveEvents,
+        activePoolDCEvents: dcEvents
       };
     }
 
@@ -59,6 +74,8 @@ export default function StatsView({
     const sourceMatches = rawSourceMatches.filter((m) => m.status !== 'scheduled');
     const sourceEvents = allSeasonsGoalEvents.length > 0 ? allSeasonsGoalEvents : goalEvents;
     const sourceAttempts = allSeasonsAttemptEvents.length > 0 ? allSeasonsAttemptEvents : attemptEvents;
+    const sourceSaves = allSeasonsSaveEvents.length > 0 ? allSeasonsSaveEvents : saveEvents;
+    const sourceDCs = allSeasonsDCEvents.length > 0 ? allSeasonsDCEvents : dcEvents;
 
     // Build canonical player map by normalized name, preferring current season's player record first
     const canonicalByName = new Map();
@@ -132,13 +149,39 @@ export default function StatsView({
       player_id: e.player_id && playerIdMap.has(e.player_id) ? playerIdMap.get(e.player_id) : e.player_id
     }));
 
+    const remappedSaves = sourceSaves.map((e) => ({
+      ...e,
+      player_id: e.player_id && playerIdMap.has(e.player_id) ? playerIdMap.get(e.player_id) : e.player_id
+    }));
+
+    const remappedDCs = sourceDCs.map((e) => ({
+      ...e,
+      player_id: e.player_id && playerIdMap.has(e.player_id) ? playerIdMap.get(e.player_id) : e.player_id
+    }));
+
     return {
       activePoolMatches: remappedMatches,
       activePoolSquad: unifiedSquad,
       activePoolGoalEvents: remappedEvents,
-      activePoolAttemptEvents: remappedAttempts
+      activePoolAttemptEvents: remappedAttempts,
+      activePoolSaveEvents: remappedSaves,
+      activePoolDCEvents: remappedDCs
     };
-  }, [seasonScope, matches, squad, goalEvents, attemptEvents, allSeasonsMatches, allSeasonsSquad, allSeasonsGoalEvents, allSeasonsAttemptEvents]);
+  }, [
+    seasonScope,
+    matches,
+    squad,
+    goalEvents,
+    attemptEvents,
+    saveEvents,
+    dcEvents,
+    allSeasonsMatches,
+    allSeasonsSquad,
+    allSeasonsGoalEvents,
+    allSeasonsAttemptEvents,
+    allSeasonsSaveEvents,
+    allSeasonsDCEvents
+  ]);
 
   // Sort state for squad breakdown table
   const [sortField, setSortField] = useState('ga'); // default sort by G+A
@@ -377,6 +420,9 @@ export default function StatsView({
               cleanSheets: 0,
               gkGoalsConceded: 0,
               gkAppearances: 0,
+              outfieldAppearances: 0,
+              outfieldCleanSheets: 0,
+              outfieldGoalsConceded: 0,
               gamesContributed: 0
             };
           }
@@ -405,6 +451,12 @@ export default function StatsView({
               if (m.opponent_goals === 0) {
                 playerAgg[pid].cleanSheets += 1;
               }
+            }
+          } else if (!m.hide_score) {
+            playerAgg[pid].outfieldAppearances = (playerAgg[pid].outfieldAppearances || 0) + 1;
+            playerAgg[pid].outfieldGoalsConceded = (playerAgg[pid].outfieldGoalsConceded || 0) + (m.opponent_goals || 0);
+            if (m.opponent_goals === 0) {
+              playerAgg[pid].outfieldCleanSheets = (playerAgg[pid].outfieldCleanSheets || 0) + 1;
             }
           }
         });
@@ -436,6 +488,10 @@ export default function StatsView({
         : null;
       const attemptsPerGame = p.appearances > 0 ? p.attempts / p.appearances : 0;
       const dcPerGame = p.appearances > 0 ? p.dc / p.appearances : 0;
+      const gkGAPerGame = p.gkAppearances > 0 ? (p.gkGoalsConceded || 0) / p.gkAppearances : null;
+      const outfieldGAPerGame = (p.outfieldAppearances || 0) > 0
+        ? (p.outfieldGoalsConceded || 0) / p.outfieldAppearances
+        : null;
       const consistencyRate = p.appearances > 0 ? Math.round((p.gamesContributed / p.appearances) * 100) : 0;
       const conversionRate = (p.attempts > 0 && p.goalsInAttemptGames) ? Math.round(((p.goalsInAttemptGames || 0) / p.attempts) * 100) : 0;
       const performancePoints = Number((
@@ -453,6 +509,8 @@ export default function StatsView({
         gaPerGame,
         savesPerGame,
         savePct,
+        gkGAPerGame,
+        outfieldGAPerGame,
         attemptsPerGame,
         dcPerGame,
         consistencyRate,
@@ -1197,6 +1255,39 @@ export default function StatsView({
       relevantEvents.filter((e) => e.scorer_id !== 'OPPONENT'),
       activePoolSquad
     );
+    const concededDetails = summarizeConcededGoals(
+      relevantEvents.filter((e) => e.scorer_id === 'OPPONENT')
+    );
+    const relevantSaves = activePoolSaveEvents.filter((e) => matchIds.has(e.match_id));
+    const saveDetails = summarizeSaveDetails(relevantSaves, activePoolSquad);
+    const relevantDCs = activePoolDCEvents.filter((e) => matchIds.has(e.match_id));
+    const dcDetails = summarizeDCDetails(relevantDCs, activePoolSquad);
+
+    // Zero-Tap Defensive Leaders
+    // 1. "The Brick Wall" — highest DC per game (among players with DC > 0)
+    const dcPool = statsSummary.playerList.filter((p) => p.dc > 0);
+    const qualifiedDC = dcPool.filter((p) => p.appearances >= minApps);
+    const dcCandidates = (qualifiedDC.length > 0 ? qualifiedDC : dcPool)
+      .sort((a, b) => b.dcPerGame - a.dcPerGame || b.dc - a.dc);
+    const topDCPerGame = dcCandidates.length > 0 ? dcCandidates[0].dcPerGame : 0;
+    const brickWallLeaders = dcCandidates.filter((p) => Math.abs(p.dcPerGame - topDCPerGame) < 0.001);
+
+    // 2. "Safe Hands" — highest GK Save % (among keepers with at least 1 save)
+    const safeHandsCandidates = statsSummary.playerList
+      .filter((p) => p.savePct !== null && p.saves > 0)
+      .sort((a, b) => b.savePct - a.savePct || b.saves - a.saves);
+    const topSavePct = safeHandsCandidates.length > 0 ? safeHandsCandidates[0].savePct : 0;
+    const safeHandsLeaders = safeHandsCandidates.filter((p) => p.savePct === topSavePct);
+
+    // 3. "Shutdown Specialist" — outfield player with most clean sheets (tiebreak: lowest GA/game)
+    const shutdownCandidates = statsSummary.playerList
+      .filter((p) => (p.outfieldCleanSheets || 0) > 0)
+      .sort((a, b) => (b.outfieldCleanSheets || 0) - (a.outfieldCleanSheets || 0) || (a.outfieldGAPerGame ?? 99) - (b.outfieldGAPerGame ?? 99));
+    const topOutfieldCS = shutdownCandidates.length > 0 ? shutdownCandidates[0].outfieldCleanSheets : 0;
+    const topOutfieldGA = shutdownCandidates.length > 0 ? (shutdownCandidates[0].outfieldGAPerGame ?? 99) : 99;
+    const shutdownLeaders = shutdownCandidates.filter(
+      (p) => p.outfieldCleanSheets === topOutfieldCS && Math.abs((p.outfieldGAPerGame ?? 99) - topOutfieldGA) < 0.001
+    );
 
     return {
       scoredFirstMatches,
@@ -1236,9 +1327,15 @@ export default function StatsView({
       xgThreatLeaders,
       xgOverPerformerLeaders,
       longRangeLeaders,
-      goalDetails
+      goalDetails,
+      concededDetails,
+      saveDetails,
+      dcDetails,
+      brickWallLeaders,
+      safeHandsLeaders,
+      shutdownLeaders
     };
-  }, [filteredMatches, activePoolGoalEvents, activePoolAttemptEvents, activePoolSquad, statsSummary.playerList, minFinisherAttempts]);
+  }, [filteredMatches, activePoolGoalEvents, activePoolAttemptEvents, activePoolSaveEvents, activePoolDCEvents, activePoolSquad, statsSummary.playerList, minFinisherAttempts]);
 
   // ==========================================
   // Recent Form Calculation
@@ -2530,6 +2627,95 @@ export default function StatsView({
                   </>
                 )}
 
+                {/* Defensive & Goalkeeper Callouts (each hidden when empty) */}
+                {showDC && goalDynamics.brickWallLeaders?.length > 0 && (
+                  <div className="dynamics-stat-box" title="Player averaging the most Defensive Contributions per match">
+                    <div className="dynamics-stat-label">The &quot;Brick Wall&quot;</div>
+                    <div className="dynamics-stat-value" style={{ color: '#0891b2' }}>
+                      {goalDynamics.brickWallLeaders.map((p) => p.name).join(', ')}
+                    </div>
+                    <div className="dynamics-stat-footnote">
+                      {goalDynamics.brickWallLeaders[0].dcPerGame.toFixed(1)} DC/game ({goalDynamics.brickWallLeaders[0].dc} total)
+                    </div>
+                  </div>
+                )}
+
+                {goalDynamics.safeHandsLeaders?.length > 0 && (
+                  <div className="dynamics-stat-box" title="Goalkeeper with the highest save percentage (Saves ÷ (Saves + Goals Conceded))">
+                    <div className="dynamics-stat-label">&quot;Safe Hands&quot; (Save %)</div>
+                    <div className="dynamics-stat-value" style={{ color: 'var(--color-primary-dark)' }}>
+                      {goalDynamics.safeHandsLeaders.map((p) => p.name).join(', ')}
+                    </div>
+                    <div className="dynamics-stat-footnote">
+                      {goalDynamics.safeHandsLeaders[0].savePct}% save rate ({goalDynamics.safeHandsLeaders[0].saves} saves · {goalDynamics.safeHandsLeaders[0].gkGoalsConceded || 0} conceded)
+                    </div>
+                  </div>
+                )}
+
+                {goalDynamics.shutdownLeaders?.length > 0 && (
+                  <div className="dynamics-stat-box" title="Outfield player with the most team clean sheets played in">
+                    <div className="dynamics-stat-label">&quot;Shutdown Specialist&quot;</div>
+                    <div className="dynamics-stat-value" style={{ color: '#059669' }}>
+                      {goalDynamics.shutdownLeaders.map((p) => p.name).join(', ')}
+                    </div>
+                    <div className="dynamics-stat-footnote">
+                      {goalDynamics.shutdownLeaders[0].outfieldCleanSheets} clean {goalDynamics.shutdownLeaders[0].outfieldCleanSheets === 1 ? 'sheet' : 'sheets'} ({goalDynamics.shutdownLeaders[0].outfieldGAPerGame?.toFixed(2)} GA/game)
+                    </div>
+                  </div>
+                )}
+
+                {goalDynamics.saveDetails?.bigGameKeeperLeaders?.length > 0 && (
+                  <div className="dynamics-stat-box" title="Goalkeeper with the most highlight saves (diving, reflex, fingertip, foot save, 1-on-1, rebound, or penalty saves)">
+                    <div className="dynamics-stat-label">&quot;Big-Game Keeper&quot;</div>
+                    <div className="dynamics-stat-value" style={{ color: '#2563eb' }}>
+                      {goalDynamics.saveDetails.bigGameKeeperLeaders.map((p) => p.name).join(', ')}
+                    </div>
+                    <div className="dynamics-stat-footnote">
+                      {goalDynamics.saveDetails.bigGameKeeperLeaders[0].count} highlight {goalDynamics.saveDetails.bigGameKeeperLeaders[0].count === 1 ? 'save' : 'saves'}
+                      {goalDynamics.saveDetails.bigGameKeeperLeaders.length > 1 ? ' each' : ''}
+                    </div>
+                  </div>
+                )}
+
+                {goalDynamics.dcDetails?.tackleLeaders?.length > 0 && (
+                  <div className="dynamics-stat-box" title="Player with the most tagged tackles">
+                    <div className="dynamics-stat-label">&quot;Tackle Machine&quot;</div>
+                    <div className="dynamics-stat-value" style={{ color: '#2563eb' }}>
+                      {goalDynamics.dcDetails.tackleLeaders.map((p) => p.name).join(', ')}
+                    </div>
+                    <div className="dynamics-stat-footnote">
+                      {goalDynamics.dcDetails.tackleLeaders[0].count} {goalDynamics.dcDetails.tackleLeaders[0].count === 1 ? 'tackle' : 'tackles'}
+                      {goalDynamics.dcDetails.tackleLeaders.length > 1 ? ' each' : ''}
+                    </div>
+                  </div>
+                )}
+
+                {goalDynamics.dcDetails?.interceptionLeaders?.length > 0 && (
+                  <div className="dynamics-stat-box" title="Player with the most tagged interceptions">
+                    <div className="dynamics-stat-label">The &quot;Interceptor&quot;</div>
+                    <div className="dynamics-stat-value" style={{ color: '#7c3aed' }}>
+                      {goalDynamics.dcDetails.interceptionLeaders.map((p) => p.name).join(', ')}
+                    </div>
+                    <div className="dynamics-stat-footnote">
+                      {goalDynamics.dcDetails.interceptionLeaders[0].count} {goalDynamics.dcDetails.interceptionLeaders[0].count === 1 ? 'interception' : 'interceptions'}
+                      {goalDynamics.dcDetails.interceptionLeaders.length > 1 ? ' each' : ''}
+                    </div>
+                  </div>
+                )}
+
+                {goalDynamics.dcDetails?.lastDitchLeaders?.length > 0 && (
+                  <div className="dynamics-stat-box" title="Player with the most defensive highlights (goal-line clearances, last-ditch tackles, crucial blocks)">
+                    <div className="dynamics-stat-label">&quot;Last-Ditch Hero&quot;</div>
+                    <div className="dynamics-stat-value" style={{ color: '#db2777' }}>
+                      {goalDynamics.dcDetails.lastDitchLeaders.map((p) => p.name).join(', ')}
+                    </div>
+                    <div className="dynamics-stat-footnote">
+                      {goalDynamics.dcDetails.lastDitchLeaders[0].count} highlight {goalDynamics.dcDetails.lastDitchLeaders[0].count === 1 ? 'action' : 'actions'}
+                      {goalDynamics.dcDetails.lastDitchLeaders.length > 1 ? ' each' : ''}
+                    </div>
+                  </div>
+                )}
+
                 {/* Teamplay / Assisted Goals Ratio */}
                 <div className="dynamics-stat-box dynamics-full-width">
                   <div className="flex-between mb-1">
@@ -2675,6 +2861,197 @@ export default function StatsView({
                             style={{ borderColor: `${item.color}44`, background: `${item.color}12`, color: item.color }}
                           >
                             {item.isHighlight ? '★ ' : ''}{item.label}
+                            <strong>{item.count}</strong>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Conceded Goal Breakdown ("How We Concede" — only rendered when opponent goals are tagged) */}
+            {goalDynamics.concededDetails?.taggedSourceCount > 0 && (
+              <div className="dynamics-section mb-4">
+                <div className="flex-between mb-2" style={{ flexWrap: 'wrap', gap: '0.35rem' }}>
+                  <h3 className="section-label" style={{ marginBottom: 0 }}>
+                    How We Concede
+                  </h3>
+                  <span style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)' }}>
+                    {goalDynamics.concededDetails.taggedSourceCount} tagged conceded {goalDynamics.concededDetails.taggedSourceCount === 1 ? 'goal' : 'goals'}
+                  </span>
+                </div>
+                <div className="dynamics-stat-box">
+                  <div className="goal-origin-split">
+                    <div className="flex-between mb-1" style={{ fontSize: '0.72rem', fontWeight: 700 }}>
+                      <span style={{ color: '#ef4444' }}>
+                        Open Play {goalDynamics.concededDetails.openPlayPercent}% ({goalDynamics.concededDetails.openPlayCount})
+                      </span>
+                      <span style={{ color: '#7c3aed' }}>
+                        Set Pieces {goalDynamics.concededDetails.setPiecePercent}% ({goalDynamics.concededDetails.setPieceCount})
+                      </span>
+                    </div>
+                    <div className="goal-origin-track">
+                      <div
+                        style={{ width: `${goalDynamics.concededDetails.openPlayPercent}%`, background: '#ef4444', height: '100%', transition: 'width 0.3s ease' }}
+                      />
+                      <div
+                        className="goal-origin-fill-set"
+                        style={{ width: `${goalDynamics.concededDetails.setPiecePercent}%` }}
+                      />
+                    </div>
+                  </div>
+                  <div className="goal-breakdown-list" style={{ marginTop: '0.75rem' }}>
+                    {goalDynamics.concededDetails.sourceCounts.map((item) => (
+                      <div key={item.key} className="goal-breakdown-bar-row">
+                        <div className="goal-breakdown-bar-head">
+                          <span className="goal-breakdown-bar-label">
+                            {item.label}
+                            <span className={`goal-breakdown-cat ${item.category === 'set_piece' ? 'set-piece' : 'open-play'}`}>
+                              {item.category === 'set_piece' ? 'Set Piece' : 'Open Play'}
+                            </span>
+                          </span>
+                          <span className="goal-breakdown-bar-val">
+                            {item.count} <span className="goal-breakdown-pct">({item.percent}%)</span>
+                          </span>
+                        </div>
+                        <div className="goal-breakdown-bar-track">
+                          <div
+                            className="goal-breakdown-bar-fill"
+                            style={{ width: `${item.percent}%`, background: item.color }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Goalkeeper Save Breakdown (only rendered when saves are tagged) */}
+            {goalDynamics.saveDetails?.totalTagged > 0 && (
+              <div className="dynamics-section mb-4">
+                <div className="flex-between mb-2" style={{ flexWrap: 'wrap', gap: '0.35rem' }}>
+                  <h3 className="section-label" style={{ marginBottom: 0 }}>
+                    Goalkeeper Save Breakdown
+                  </h3>
+                  <span style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)' }}>
+                    {goalDynamics.saveDetails.totalTagged} tagged {goalDynamics.saveDetails.totalTagged === 1 ? 'save' : 'saves'}
+                  </span>
+                </div>
+                <div className="goal-breakdown-grid">
+                  {goalDynamics.saveDetails.typeCounts.length > 0 && (
+                    <div className="dynamics-stat-box">
+                      <div className="flex-between mb-2">
+                        <span className="dynamics-stat-label">Save Type</span>
+                        <span style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', fontWeight: 600 }}>
+                          {goalDynamics.saveDetails.taggedTypeCount} tagged
+                        </span>
+                      </div>
+                      <div className="goal-breakdown-list">
+                        {goalDynamics.saveDetails.typeCounts.map((item) => (
+                          <div key={item.key} className="goal-breakdown-bar-row">
+                            <div className="goal-breakdown-bar-head">
+                              <span className="goal-breakdown-bar-label">
+                                {item.isHighlight ? '★ ' : ''}{item.label}
+                              </span>
+                              <span className="goal-breakdown-bar-val">
+                                {item.count} <span className="goal-breakdown-pct">({item.percent}%)</span>
+                              </span>
+                            </div>
+                            <div className="goal-breakdown-bar-track">
+                              <div className="goal-breakdown-bar-fill" style={{ width: `${item.percent}%`, background: item.color }} />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {goalDynamics.saveDetails.situationCounts.length > 0 && (
+                    <div className="dynamics-stat-box">
+                      <div className="flex-between mb-2">
+                        <span className="dynamics-stat-label">Shot Situation</span>
+                        <span style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', fontWeight: 600 }}>
+                          {goalDynamics.saveDetails.taggedSituationCount} tagged
+                        </span>
+                      </div>
+                      <div className="goal-breakdown-list">
+                        {goalDynamics.saveDetails.situationCounts.map((item) => (
+                          <div key={item.key} className="goal-breakdown-bar-row">
+                            <div className="goal-breakdown-bar-head">
+                              <span className="goal-breakdown-bar-label">
+                                {item.isHighlight ? '★ ' : ''}{item.label}
+                              </span>
+                              <span className="goal-breakdown-bar-val">
+                                {item.count} <span className="goal-breakdown-pct">({item.percent}%)</span>
+                              </span>
+                            </div>
+                            <div className="goal-breakdown-bar-track">
+                              <div className="goal-breakdown-bar-fill" style={{ width: `${item.percent}%`, background: item.color }} />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Defensive Breakdown (only rendered when DC events are tagged) */}
+            {goalDynamics.dcDetails?.totalTagged > 0 && (
+              <div className="dynamics-section mb-4">
+                <div className="flex-between mb-2" style={{ flexWrap: 'wrap', gap: '0.35rem' }}>
+                  <h3 className="section-label" style={{ marginBottom: 0 }}>
+                    Defensive Breakdown
+                  </h3>
+                  <span style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)' }}>
+                    {goalDynamics.dcDetails.totalTagged} tagged {goalDynamics.dcDetails.totalTagged === 1 ? 'action' : 'actions'}
+                  </span>
+                </div>
+                <div className="goal-breakdown-grid">
+                  {goalDynamics.dcDetails.typeCounts.length > 0 && (
+                    <div className="dynamics-stat-box">
+                      <div className="flex-between mb-2">
+                        <span className="dynamics-stat-label">Defensive Actions</span>
+                        <span style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', fontWeight: 600 }}>
+                          {goalDynamics.dcDetails.taggedTypeCount} tagged
+                        </span>
+                      </div>
+                      <div className="goal-breakdown-list">
+                        {goalDynamics.dcDetails.typeCounts.map((item) => (
+                          <div key={item.key} className="goal-breakdown-bar-row">
+                            <div className="goal-breakdown-bar-head">
+                              <span className="goal-breakdown-bar-label">{item.label}</span>
+                              <span className="goal-breakdown-bar-val">
+                                {item.count} <span className="goal-breakdown-pct">({item.percent}%)</span>
+                              </span>
+                            </div>
+                            <div className="goal-breakdown-bar-track">
+                              <div className="goal-breakdown-bar-fill" style={{ width: `${item.percent}%`, background: item.color }} />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {goalDynamics.dcDetails.highlightCounts.length > 0 && (
+                    <div className="dynamics-stat-box">
+                      <div className="flex-between mb-2">
+                        <span className="dynamics-stat-label">Defensive Highlights</span>
+                        <span style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', fontWeight: 600 }}>
+                          {goalDynamics.dcDetails.taggedHighlightCount} tagged
+                        </span>
+                      </div>
+                      <div className="goal-style-chips">
+                        {goalDynamics.dcDetails.highlightCounts.map((item) => (
+                          <span
+                            key={item.key}
+                            className="goal-style-stat-chip"
+                            style={{ borderColor: `${item.color}44`, background: `${item.color}12`, color: item.color }}
+                          >
+                            ★ {item.label}
                             <strong>{item.count}</strong>
                           </span>
                         ))}
