@@ -15,9 +15,9 @@ export const DC_TYPES = [
 ];
 
 export const DC_HIGHLIGHTS = [
-  { key: 'goal_line_clearance', label: 'Goal-Line Clearance', shortLabel: 'Goal-Line', color: '#dc2626' },
-  { key: 'last_ditch_tackle', label: 'Last-Ditch Tackle', shortLabel: 'Last-Ditch', color: '#db2777' },
-  { key: 'crucial_block', label: 'Crucial Block', shortLabel: 'Crucial Block', color: '#d97706' }
+  { key: 'goal_line_clearance', label: 'Goal-Line Clearance', shortLabel: 'Goal-Line', impliedType: 'clearance', color: '#dc2626' },
+  { key: 'last_ditch_tackle', label: 'Last-Ditch Tackle', shortLabel: 'Last-Ditch', impliedType: 'tackle', color: '#db2777' },
+  { key: 'crucial_block', label: 'Crucial Block', shortLabel: 'Crucial Block', impliedType: 'block', color: '#d97706' }
 ];
 
 const DC_TYPE_MAP = Object.fromEntries(DC_TYPES.map((d) => [d.key, d]));
