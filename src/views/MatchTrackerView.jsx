@@ -212,13 +212,38 @@ export default function MatchTrackerView({
     return getLocalTimelineEvents(activeMatch.id);
   });
   const [_attemptEvents, setAttemptEvents] = useState([]);
+  const getLocalMatchEvents = (storagePrefix, matchId) => {
+    if (!matchId) return [];
+    try {
+      const raw = localStorage.getItem(`${storagePrefix}_${matchId}`);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  };
+  const saveLocalMatchEvents = (storagePrefix, matchId, list) => {
+    if (!matchId) return;
+    try {
+      localStorage.setItem(`${storagePrefix}_${matchId}`, JSON.stringify(list || []));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   const [saveEvents, setSaveEvents] = useState(() => {
-    if (!activeMatch?.id || !Array.isArray(allSaveEvents)) return [];
-    return allSaveEvents.filter((e) => String(e.match_id) === String(activeMatch.id));
+    if (!activeMatch?.id) return [];
+    const fromProps = Array.isArray(allSaveEvents)
+      ? allSaveEvents.filter((e) => String(e.match_id) === String(activeMatch.id))
+      : [];
+    return fromProps.length > 0 ? fromProps : getLocalMatchEvents('match_save_events', activeMatch.id);
   });
   const [dcEvents, setDCEvents] = useState(() => {
-    if (!activeMatch?.id || !Array.isArray(allDCEvents)) return [];
-    return allDCEvents.filter((e) => String(e.match_id) === String(activeMatch.id));
+    if (!activeMatch?.id) return [];
+    const fromProps = Array.isArray(allDCEvents)
+      ? allDCEvents.filter((e) => String(e.match_id) === String(activeMatch.id))
+      : [];
+    return fromProps.length > 0 ? fromProps : getLocalMatchEvents('match_dc_events', activeMatch.id);
   });
   const [loadingEvents, setLoadingEvents] = useState(true);
   const [showTimeline, setShowTimeline] = useState(true);
@@ -282,13 +307,28 @@ export default function MatchTrackerView({
   };
 
   const fetchSaveAndDCEvents = async () => {
+    const matchIdStr = String(activeMatch.id);
     try {
       const { data: sData, error: sErr } = await supabase
         .from('save_events')
         .select('*')
-        .eq('match_id', activeMatch.id)
+        .eq('match_id', matchIdStr)
         .order('created_at', { ascending: true });
-      if (!sErr && sData) setSaveEvents(sData);
+      if (sErr) {
+        console.warn('Could not fetch save_events:', sErr.message || sErr);
+      } else if (Array.isArray(sData) && sData.length > 0) {
+        setSaveEvents(sData);
+        saveLocalMatchEvents('match_save_events', activeMatch.id, sData);
+        if (setAllSaveEvents) {
+          setAllSaveEvents((prev) => {
+            const others = (prev || []).filter((e) => String(e.match_id) !== matchIdStr);
+            return [...others, ...sData];
+          });
+        }
+      } else {
+        const localSaves = getLocalMatchEvents('match_save_events', activeMatch.id);
+        if (localSaves.length > 0) setSaveEvents(localSaves);
+      }
     } catch {
       // save_events table may not exist yet
     }
@@ -296,9 +336,23 @@ export default function MatchTrackerView({
       const { data: dData, error: dErr } = await supabase
         .from('dc_events')
         .select('*')
-        .eq('match_id', activeMatch.id)
+        .eq('match_id', matchIdStr)
         .order('created_at', { ascending: true });
-      if (!dErr && dData) setDCEvents(dData);
+      if (dErr) {
+        console.warn('Could not fetch dc_events:', dErr.message || dErr);
+      } else if (Array.isArray(dData) && dData.length > 0) {
+        setDCEvents(dData);
+        saveLocalMatchEvents('match_dc_events', activeMatch.id, dData);
+        if (setAllDCEvents) {
+          setAllDCEvents((prev) => {
+            const others = (prev || []).filter((e) => String(e.match_id) !== matchIdStr);
+            return [...others, ...dData];
+          });
+        }
+      } else {
+        const localDCs = getLocalMatchEvents('match_dc_events', activeMatch.id);
+        if (localDCs.length > 0) setDCEvents(localDCs);
+      }
     } catch {
       // dc_events table may not exist yet
     }
@@ -485,8 +539,8 @@ export default function MatchTrackerView({
     if (stat === 'saves') {
       if (delta > 0 && showSaveDetails) {
         const payload = {
-          match_id: matchId,
-          player_id: playerId,
+          match_id: String(matchId),
+          player_id: String(playerId),
           period: matchPeriod,
           created_at: new Date().toISOString()
         };
@@ -494,12 +548,20 @@ export default function MatchTrackerView({
         if (!isOfflineId(matchId) && (typeof navigator === 'undefined' || navigator.onLine)) {
           try {
             const { data: newSaveEvt, error: saveErr } = await supabase.from('save_events').insert([payload]).select().single();
-            if (!saveErr && newSaveEvt) resolvedSaveEvt = newSaveEvt;
+            if (saveErr) {
+              console.warn('Could not insert save_event:', saveErr.message || saveErr);
+            } else if (newSaveEvt) {
+              resolvedSaveEvt = newSaveEvt;
+            }
           } catch {
             // save_events table may not exist yet
           }
         }
-        setSaveEvents((prev) => [...prev, resolvedSaveEvt]);
+        setSaveEvents((prev) => {
+          const next = [...prev, resolvedSaveEvt];
+          saveLocalMatchEvents('match_save_events', matchId, next);
+          return next;
+        });
         if (setAllSaveEvents) setAllSaveEvents((prev) => [...(prev || []), resolvedSaveEvt]);
         if (saveDetailsLiveEnabled) {
           setPendingSaveEvent(resolvedSaveEvt);
@@ -508,7 +570,11 @@ export default function MatchTrackerView({
         const matchingSaves = saveEvents.filter((e) => String(e.player_id) === String(playerId));
         const latestSave = matchingSaves[matchingSaves.length - 1];
         if (latestSave) {
-          setSaveEvents((prev) => prev.filter((e) => e.id !== latestSave.id));
+          setSaveEvents((prev) => {
+            const next = prev.filter((e) => e.id !== latestSave.id);
+            saveLocalMatchEvents('match_save_events', matchId, next);
+            return next;
+          });
           if (setAllSaveEvents) setAllSaveEvents((prev) => (prev || []).filter((e) => e.id !== latestSave.id));
           if (!String(latestSave.id).startsWith('local-') && !isOfflineId(matchId)) {
             try {
@@ -525,8 +591,8 @@ export default function MatchTrackerView({
     if (stat === 'defensive_contributions') {
       if (delta > 0 && showDCDetails) {
         const payload = {
-          match_id: matchId,
-          player_id: playerId,
+          match_id: String(matchId),
+          player_id: String(playerId),
           period: matchPeriod,
           created_at: new Date().toISOString()
         };
@@ -534,12 +600,20 @@ export default function MatchTrackerView({
         if (!isOfflineId(matchId) && (typeof navigator === 'undefined' || navigator.onLine)) {
           try {
             const { data: newDCEvt, error: dcErr } = await supabase.from('dc_events').insert([payload]).select().single();
-            if (!dcErr && newDCEvt) resolvedDCEvt = newDCEvt;
+            if (dcErr) {
+              console.warn('Could not insert dc_event:', dcErr.message || dcErr);
+            } else if (newDCEvt) {
+              resolvedDCEvt = newDCEvt;
+            }
           } catch {
             // dc_events table may not exist yet
           }
         }
-        setDCEvents((prev) => [...prev, resolvedDCEvt]);
+        setDCEvents((prev) => {
+          const next = [...prev, resolvedDCEvt];
+          saveLocalMatchEvents('match_dc_events', matchId, next);
+          return next;
+        });
         if (setAllDCEvents) setAllDCEvents((prev) => [...(prev || []), resolvedDCEvt]);
         if (dcDetailsLiveEnabled) {
           setPendingDCEvent(resolvedDCEvt);
@@ -548,7 +622,11 @@ export default function MatchTrackerView({
         const matchingDCs = dcEvents.filter((e) => String(e.player_id) === String(playerId));
         const latestDC = matchingDCs[matchingDCs.length - 1];
         if (latestDC) {
-          setDCEvents((prev) => prev.filter((e) => e.id !== latestDC.id));
+          setDCEvents((prev) => {
+            const next = prev.filter((e) => e.id !== latestDC.id);
+            saveLocalMatchEvents('match_dc_events', matchId, next);
+            return next;
+          });
           if (setAllDCEvents) setAllDCEvents((prev) => (prev || []).filter((e) => e.id !== latestDC.id));
           if (!String(latestDC.id).startsWith('local-') && !isOfflineId(matchId)) {
             try {
@@ -1392,7 +1470,11 @@ export default function MatchTrackerView({
       save_type: details.save_type || null,
       shot_situation: details.shot_situation || null
     };
-    setSaveEvents((prev) => prev.map((e) => (e.id === eventId ? { ...e, ...cleanDetails } : e)));
+    setSaveEvents((prev) => {
+      const next = prev.map((e) => (e.id === eventId ? { ...e, ...cleanDetails } : e));
+      saveLocalMatchEvents('match_save_events', activeMatch.id, next);
+      return next;
+    });
     if (setAllSaveEvents) {
       setAllSaveEvents((prev) => (prev || []).map((e) => (e.id === eventId ? { ...e, ...cleanDetails } : e)));
     }
@@ -1409,7 +1491,11 @@ export default function MatchTrackerView({
 
   const handleDeleteSaveEvent = async (saveEvt) => {
     if (!saveEvt) return;
-    setSaveEvents((prev) => prev.filter((e) => e.id !== saveEvt.id));
+    setSaveEvents((prev) => {
+      const next = prev.filter((e) => e.id !== saveEvt.id);
+      saveLocalMatchEvents('match_save_events', activeMatch.id, next);
+      return next;
+    });
     if (setAllSaveEvents) {
       setAllSaveEvents((prev) => (prev || []).filter((e) => e.id !== saveEvt.id));
     }
@@ -1449,7 +1535,11 @@ export default function MatchTrackerView({
       dc_type: details.dc_type || null,
       dc_highlight: details.dc_highlight || null
     };
-    setDCEvents((prev) => prev.map((e) => (e.id === eventId ? { ...e, ...cleanDetails } : e)));
+    setDCEvents((prev) => {
+      const next = prev.map((e) => (e.id === eventId ? { ...e, ...cleanDetails } : e));
+      saveLocalMatchEvents('match_dc_events', activeMatch.id, next);
+      return next;
+    });
     if (setAllDCEvents) {
       setAllDCEvents((prev) => (prev || []).map((e) => (e.id === eventId ? { ...e, ...cleanDetails } : e)));
     }
@@ -1466,7 +1556,11 @@ export default function MatchTrackerView({
 
   const handleDeleteDCEvent = async (dcEvt) => {
     if (!dcEvt) return;
-    setDCEvents((prev) => prev.filter((e) => e.id !== dcEvt.id));
+    setDCEvents((prev) => {
+      const next = prev.filter((e) => e.id !== dcEvt.id);
+      saveLocalMatchEvents('match_dc_events', activeMatch.id, next);
+      return next;
+    });
     if (setAllDCEvents) {
       setAllDCEvents((prev) => (prev || []).filter((e) => e.id !== dcEvt.id));
     }
@@ -2070,6 +2164,7 @@ export default function MatchTrackerView({
   const closeDCDialog = () => {
     setShowDCDialog(false);
     setDcPinEditMode(false);
+    setDcEditMode(false);
   };
 
   const changeDCSortMode = (mode) => {
@@ -4713,7 +4808,10 @@ export default function MatchTrackerView({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setDcPinEditMode((v) => !v)}
+                      onClick={() => {
+                        setDcEditMode(false);
+                        setDcPinEditMode((v) => !v);
+                      }}
                       className={`btn-icon dc-pin-mode-btn ${dcPinEditMode ? 'active' : ''}`}
                       title={dcPinEditMode ? 'Finish editing pinned players' : 'Edit pinned players'}
                       aria-pressed={dcPinEditMode}
@@ -4726,6 +4824,82 @@ export default function MatchTrackerView({
                   </div>
                 </div>
 
+                {showDCDetails && (
+                  <div className="flex-between mb-2" style={{ gap: '0.4rem', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={() => setDcDetailsLiveEnabled((v) => !v)}
+                      className={`dc-details-live-toggle ${dcDetailsLiveEnabled ? 'active' : ''}`}
+                      title={dcDetailsLiveEnabled ? 'DC Details prompt is ON — tap to switch to instant 1-tap DC' : 'DC Details prompt is OFF — tap to re-enable'}
+                      aria-pressed={dcDetailsLiveEnabled}
+                    >
+                      <span className="dc-details-live-dot" />
+                      Details {dcDetailsLiveEnabled ? 'On' : 'Off'}
+                    </button>
+                    {dcEvents.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDcPinEditMode(false);
+                          setDcEditMode((v) => !v);
+                        }}
+                        className={`unified-gk-change-btn ${dcEditMode ? 'is-edit-active' : ''}`}
+                      >
+                        {dcEditMode ? 'Done Editing' : `Edit DCs (${dcEvents.length})`}
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {dcEditMode && showDCDetails ? (
+                  <div className="dc-tap-scroll">
+                    <div className="dc-edit-list">
+                      {dcEvents.length === 0 ? (
+                        <div className="unified-gk-empty" style={{ textAlign: 'center', padding: '0.65rem' }}>
+                          No defensive actions logged yet.
+                        </div>
+                      ) : (
+                        [...dcEvents].reverse().map((evt, idx) => {
+                          const playerObj = playersInMatch.find((p) => String(p.id) === String(evt.player_id));
+                          return (
+                            <div key={evt.id || idx} className="dc-edit-row">
+                              <div className="dc-edit-row-info">
+                                <span className="dc-edit-row-name">
+                                  {playerObj ? playerObj.name : 'Unknown Player'}
+                                </span>
+                                {hasAnyDCDetails(evt) ? (
+                                  <DCDetailBadges event={evt} />
+                                ) : (
+                                  <span style={{ fontSize: '0.7rem', color: 'var(--color-text-muted)', fontStyle: 'italic' }}>
+                                    Untagged
+                                  </span>
+                                )}
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
+                                <button
+                                  type="button"
+                                  className="unified-gk-change-btn"
+                                  onClick={() => setEditingDCEvent(evt)}
+                                >
+                                  <Tag size={11} /> Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn-timeline-del"
+                                  onClick={() => handleDeleteDCEvent(evt)}
+                                  title="Remove DC event"
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <>
                 <div className="dc-sort-toggle" role="group" aria-label="Player order">
                   {[
                     { id: 'smart', label: 'Smart' },
@@ -4775,6 +4949,8 @@ export default function MatchTrackerView({
                     </>
                   )}
                 </div>
+                  </>
+                )}
 
                 <button onClick={closeDCDialog} className="btn btn-primary mt-3" style={{ width: '100%' }}>
                   Done

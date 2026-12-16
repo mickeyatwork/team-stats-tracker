@@ -273,19 +273,27 @@ export default function MatchReportView({
       }
     };
     const fetchSaveAndDCEvents = async () => {
+      const matchIdStr = String(activeMatch.id);
       try {
         const { data, error } = await supabase
           .from('save_events')
           .select('*')
-          .eq('match_id', activeMatch.id)
+          .eq('match_id', matchIdStr)
           .order('created_at', { ascending: true });
-        if (!error && Array.isArray(data)) {
+        if (!error && Array.isArray(data) && data.length > 0) {
           setSaveEvents(data);
           if (setAllSaveEvents) {
             setAllSaveEvents((prev) => {
-              const others = (prev || []).filter((e) => String(e.match_id) !== String(activeMatch.id));
+              const others = (prev || []).filter((e) => String(e.match_id) !== matchIdStr);
               return [...others, ...data];
             });
+          }
+        } else {
+          try {
+            const cached = JSON.parse(localStorage.getItem(`match_save_events_${activeMatch.id}`) || '[]');
+            if (Array.isArray(cached) && cached.length > 0) setSaveEvents(cached);
+          } catch {
+            // ignore
           }
         }
       } catch {
@@ -295,15 +303,22 @@ export default function MatchReportView({
         const { data, error } = await supabase
           .from('dc_events')
           .select('*')
-          .eq('match_id', activeMatch.id)
+          .eq('match_id', matchIdStr)
           .order('created_at', { ascending: true });
-        if (!error && Array.isArray(data)) {
+        if (!error && Array.isArray(data) && data.length > 0) {
           setDCEvents(data);
           if (setAllDCEvents) {
             setAllDCEvents((prev) => {
-              const others = (prev || []).filter((e) => String(e.match_id) !== String(activeMatch.id));
+              const others = (prev || []).filter((e) => String(e.match_id) !== matchIdStr);
               return [...others, ...data];
             });
+          }
+        } else {
+          try {
+            const cached = JSON.parse(localStorage.getItem(`match_dc_events_${activeMatch.id}`) || '[]');
+            if (Array.isArray(cached) && cached.length > 0) setDCEvents(cached);
+          } catch {
+            // ignore
           }
         }
       } catch {
