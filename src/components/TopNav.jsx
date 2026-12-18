@@ -1,4 +1,4 @@
-import { Users, Calendar, Settings as SettingsIcon, X, BarChart3, ChevronDown, Plus, WifiOff, RefreshCw, Check } from 'lucide-react';
+import { Users, Calendar, Settings as SettingsIcon, UserCog, X, BarChart3, ChevronDown, Plus, WifiOff, RefreshCw, Check } from 'lucide-react';
 import { useState, useEffect, useMemo } from 'react';
 import { hasAdminPrivileges } from '../utils/authRoles';
 import { getOfflineSyncState, subscribeOfflineSync, flushOfflineSyncQueue } from '../utils/offlineSync';
@@ -283,14 +283,43 @@ export default function TopNav({
         {rightIcon && <div style={{ marginLeft: 'auto' }}>{rightIcon}</div>}
 
         {!onBack && (
-          <button
-            onClick={() => setCurrentView('settings')}
-            className={`btn-icon ${currentView === 'settings' ? 'active' : ''}`}
-            style={{ marginLeft: rightIcon ? '0.5rem' : 'auto', flexShrink: 0 }}
-            title="Settings"
-          >
-            <SettingsIcon size={20} />
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', marginLeft: rightIcon ? '0.5rem' : 'auto', flexShrink: 0 }}>
+            {canAddTeam && (
+              <button
+                onClick={() => setCurrentView('admin')}
+                className={currentView === 'admin' ? 'active' : ''}
+                title="Admin"
+                aria-label="Admin"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.35rem',
+                  padding: '0.35rem 0.65rem',
+                  borderRadius: 'var(--radius-full)',
+                  border: '1px solid',
+                  borderColor: currentView === 'admin' ? 'var(--color-primary)' : 'var(--color-border)',
+                  background: currentView === 'admin' ? 'var(--color-primary-light)' : 'var(--color-border-light)',
+                  color: currentView === 'admin' ? 'var(--color-primary-dark)' : 'var(--color-text-main)',
+                  fontSize: '0.75rem',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  transition: 'all var(--transition-fast)',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                <UserCog size={15} />
+                <span>Admin</span>
+              </button>
+            )}
+            <button
+              onClick={() => setCurrentView('settings')}
+              className={`btn-icon ${currentView === 'settings' ? 'active' : ''}`}
+              title="Settings"
+              aria-label="Settings"
+            >
+              <SettingsIcon size={20} />
+            </button>
+          </div>
         )}
       </div>
 

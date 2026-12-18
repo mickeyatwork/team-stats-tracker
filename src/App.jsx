@@ -8,6 +8,7 @@ import MatchTrackerView from './views/MatchTrackerView';
 import SquadView from './views/SquadView';
 import StatsView from './views/StatsView';
 import SettingsView from './views/SettingsView';
+import AdminView from './views/AdminView';
 import MatchReportView from './views/MatchReportView';
 import TournamentView from './views/TournamentView';
 import { getTeamFeatures } from './utils/featureFlags';
@@ -904,6 +905,21 @@ export default function App() {
           session={session}
           currentUserProfile={currentUserProfile}
           teamInfo={teamInfo}
+          allTeams={allTeams}
+          allClubs={allClubs}
+          setCurrentView={setCurrentView}
+          currentTheme={currentTheme}
+          setCurrentTheme={setCurrentTheme}
+        />
+      );
+    }
+
+    if (currentView === 'admin') {
+      return (
+        <AdminView
+          session={session}
+          currentUserProfile={currentUserProfile}
+          teamInfo={teamInfo}
           setTeamInfo={setTeamInfo}
           allTeams={allTeams}
           setAllTeams={setAllTeams}
@@ -912,8 +928,6 @@ export default function App() {
           onSelectTeam={handleSelectTeam}
           onAddNewTeam={handleAddNewTeam}
           setCurrentView={setCurrentView}
-          currentTheme={currentTheme}
-          setCurrentTheme={setCurrentTheme}
           allSeasonsMatches={allSeasonsMatches}
         />
       );
